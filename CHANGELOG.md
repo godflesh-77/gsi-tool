@@ -8,6 +8,32 @@ Versioning: [SemVer](https://semver.org/).
 
 _(nothing yet)_
 
+## [1.1.6] — 2026-11-01
+
+- **Hotfix.** Devices reporting `fastbootd` in `fastboot devices` were never
+  detected; Windows critical-partitions backup fixed; `vbmeta_system` support;
+  sideload wait-for-device.
+
+### Fixed
+- **Critical: devices reporting `fastbootd` were invisible to the tool.**
+  `wait_for_fastboot` / `Wait-Fastboot` matched only lines ending in `fastboot`;
+  some devices (e.g. INOI A750) report `fastbootd` in every fastboot mode, so
+  every fastboot wait timed out on both platforms. Both states are now matched
+  (`fastbootd?`).
+- **Critical (Windows): `Backup-CriticalPartitions` failed with `dd exit
+  code: 1`.** The remote `2>/dev/null` redirect inside the `exec-out` argument
+  breaks Windows adb command-line parsing, killing adb instantly. The redirect
+  is removed; adb's stderr is now redirected and drained by the process wrapper
+  (dd progress is suppressed locally, not on the device).
+
+### Added
+- **`vbmeta_system` flashing.** If `vbmeta_system.img` sits next to
+  `vbmeta.img`, it is flashed right after vbmeta (required by some devices,
+  e.g. INOI A750 clean-flash guides).
+- **Sideload: wait-for-device.** After `adb reboot sideload` the script waits
+  up to 30 s for the device to reappear and aborts the attempt cleanly if it
+  does not, instead of failing the transfer immediately.
+
 ## [1.1.5] — 2026-10-30
 
 - **Hotfix.** 7-Zip version detection made robust. Cosmetic; no flashing logic changed.

@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # GSI FLASH & SERVICE TOOL (PowerShell edition)
 # Flash GSI, manage A/B slots, back up /data, service partitions.
 #
@@ -40,7 +40,7 @@ if ($Admin -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.W
 }
 # ---------------------------------------------------------------------------
 
-$Script:TOOL_VERSION = '1.1.5'
+$Script:TOOL_VERSION = '1.1.6'
 
 $buildHash = $null
 if (Get-Command git -ErrorAction SilentlyContinue) {
@@ -737,7 +737,7 @@ function Wait-Fastboot {
     param([int]$Timeout = $Script:WAIT_FASTBOOT)
     Write-Host -NoNewline (T 'WaitFastboot')
     for ($i = 0; $i -lt $Timeout; $i++) {
-        $devs = Get-FastbootDevices | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\sfastboot$' }
+        $devs = Get-FastbootDevices | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\sfastbootd?$' }
         if ($devs) {
             Say " $((T 'Ok'))" 'Green'
             Log "Fastboot found: $($devs -join ', ')"
@@ -1151,6 +1151,16 @@ function Invoke-VbmetaFlash {
         $Script:VBMETA_PENDING = $false
         return (Confirm (T 'VbContinueNo'))
     }
+    $vbs = Join-Path $PSScriptRoot 'vbmeta_system.img'
+    if (Test-Path -LiteralPath $vbs) {
+        Log "Flashing vbmeta_system: $vbs"
+        Say (T 'VbFlashing') 'Cyan'
+        if (-not (Invoke-FbFlash '--disable-verity' '--disable-verification' 'flash' 'vbmeta_system' $vbs)) {
+            $Script:VBMETA_PENDING = $false
+            return (Confirm (T 'VbContinueNo'))
+        }
+        Log 'vbmeta_system flashed OK'
+    }
     $Script:VBMETA_PENDING = $false
     Log 'vbmeta flashed OK'
     return $true
@@ -1380,19 +1390,20 @@ function Backup-CriticalPartitions {
 
         $ddArgs = @()
         if ($Script:Serial) { $ddArgs += @('-s', $Script:Serial) }
-        $ddArgs += @('exec-out', "dd if=/dev/block/by-name/$p bs=1M 2>/dev/null")
+        $ddArgs += @('exec-out', "dd if=/dev/block/by-name/$p bs=1M")
 
         $adbProc = New-Object System.Diagnostics.Process
         $adbProc.StartInfo.FileName               = $Script:ADB_PATH
         $adbProc.StartInfo.Arguments              = Format-Args $ddArgs
         $adbProc.StartInfo.RedirectStandardOutput = $true
-        $adbProc.StartInfo.RedirectStandardError  = $false
+        $adbProc.StartInfo.RedirectStandardError  = $true
         $adbProc.StartInfo.UseShellExecute        = $false
         $adbProc.StartInfo.CreateNoWindow         = $true
 
         $fs = $null; $gz = $null
         try {
             [void]$adbProc.Start()
+            $errTask = $adbProc.StandardError.ReadToEndAsync()
             $fs = [IO.File]::Create($outFile)
             $gz = New-Object System.IO.Compression.GZipStream($fs, [System.IO.Compression.CompressionLevel]::Optimal)
 
@@ -1485,6 +1496,22 @@ function Sideload-RecoveryZip {
             Start-Sleep -Seconds 5
         } else {
             Say (T 'SideloadManual') 'Yellow'
+        }
+
+        $w = 0; $state = ''
+        while ($w -lt 30) {
+            $aArgs = @()
+            if ($Script:Serial) { $aArgs += @('-s', $Script:Serial) }
+            $aArgs += @('get-state')
+            try { $state = (& $Script:ADB_PATH @aArgs 2>$null | Out-String).Trim() } catch { $state = '' }
+            if ($state -eq 'device') { break }
+            Start-Sleep -Seconds 1; $w++
+        }
+        if ($state -ne 'device') {
+            LogErr "no adb device after reboot (state: '$state')"
+            Say ((T 'SideloadFailed') -f (Split-Path $zipFile -Leaf)) 'Red'
+            if (-not (Confirm (T 'SideloadAnother'))) { break }
+            continue
         }
 
         $cmdArgs = @()

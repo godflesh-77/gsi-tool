@@ -8,7 +8,7 @@
 # License:    MIT
 # ==============================================================================
 
-TOOL_VERSION="1.1.5"
+TOOL_VERSION="1.1.6"
 
 # Determine script directory independent of CWD (matches PS $PSScriptRoot)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
@@ -618,9 +618,9 @@ wait_for_fastboot() {
     while [ $c -lt $tmo ]; do
         local devs
         if [ -n "$SERIAL" ]; then
-            devs=$(fastboot -s "$SERIAL" devices 2>/dev/null | tr -d '\r' | grep 'fastboot$' || true)
+            devs=$(fastboot -s "$SERIAL" devices 2>/dev/null | tr -d '\r' | grep -E 'fastbootd?$' || true)
         else
-            devs=$(fastboot devices 2>/dev/null | tr -d '\r' | grep 'fastboot$' || true)
+            devs=$(fastboot devices 2>/dev/null | tr -d '\r' | grep -E 'fastbootd?$' || true)
         fi
         if [ -n "$devs" ]; then
             echo " $(t Ok)" >&2
@@ -1094,6 +1094,15 @@ flash_vbmeta() {
         VBMETA_PENDING=0
         confirm "$(t VbContinueNo)"; return $?
     fi
+    if [ -f "vbmeta_system.img" ]; then
+        log "Flashing vbmeta_system"
+        echo "$(t VbFlashing)" >&2
+        if ! fb_flash --disable-verity --disable-verification flash vbmeta_system vbmeta_system.img; then
+            VBMETA_PENDING=0
+            confirm "$(t VbContinueNo)"; return $?
+        fi
+        log "vbmeta_system flashed OK"
+    fi
     VBMETA_PENDING=0
     log "vbmeta flashed OK"; return 0
 }
@@ -1426,6 +1435,22 @@ sideload_recovery_zip() {
             sleep 5 # время на перезагрузку и поднятие демона
         else
             echo "$(t SideloadManual)" >&2
+        fi
+
+        # wait for the device to reappear (up to 30 s), else skip cleanly
+        local w=0 st=""
+        while [ $w -lt 30 ]; do
+            local a=()
+            [ -n "$SERIAL" ] && a+=("-s" "$SERIAL")
+            st=$(adb "${a[@]}" get-state 2>/dev/null || true)
+            [ "$st" = "device" ] && break
+            sleep 1; w=$((w+1))
+        done
+        if [ "$st" != "device" ]; then
+            log_err "no adb device after reboot (state: '$st')"
+            tf SideloadFailed "$(basename "$zip_file")" >&2
+            if ! confirm "$(t SideloadAnother)"; then break; fi
+            continue
         fi
 
         local sarr=()

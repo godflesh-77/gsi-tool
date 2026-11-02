@@ -139,6 +139,7 @@ Bash: `./gsi-tool.sh --serial=ABC123 --strict-versions`
 - **MTK fastbootd:** `fastboot reboot fastboot` часто возвращает ненулевой exit code, хотя устройство реально перезагружается (загрузчик рвёт USB до ACK). Скрипт использует tolerant-обёртку и полагается на `wait_for_fastboot`, а не на exit code.
 - **MTK fastbootd:** `set_active` обычно не работает — используйте `bootloader` (не fastbootd) для переключения слота. Скрипт предупреждает об этом перед попыткой.
 - **MTK `-w`:** `fastboot -w` иногда ругается на нестандартный layout. В Linux-версии rc игнорируется (продолжаем), в Windows-версии — предупреждение в лог.
+- **Устройства, отчитывающиеся как `fastbootd`:** некоторые устройства (например, INOI A750) показывают `fastbootd` в `fastboot devices` во всех fastboot-режимах. Оба состояния (`fastboot` и `fastbootd`) распознаются (с 1.1.6).
 
 ---
 

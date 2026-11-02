@@ -25,6 +25,8 @@ backups/
 arc.sh
 arc.cmd
 *.patch
+apply-*.py
+gsi-tool-*.patch
 
 # --- Local tool binaries (обычно из platform-tools / 7-Zip) ---
 adb.exe
