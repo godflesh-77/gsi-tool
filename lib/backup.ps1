@@ -48,12 +48,9 @@ function Fmt-Sz([long]$b) {
 }
 
 function Find-Compressor {
-    $z = Get-Command zstd.exe -ErrorAction SilentlyContinue
-    foreach ($p in @("$PSScriptRoot\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) {
-        if (Test-Path $p) { return @{ Type="7z"; Path=$p } }
-    }
-    $sz = Get-Command 7z.exe -ErrorAction SilentlyContinue
-    if ($sz) { return @{ Type="7z"; Path=$sz.Source } }
+    foreach ($cmd in @("zstd.exe","zstd")) { $z = Get-Command $cmd -ErrorAction SilentlyContinue; if ($z) { return @{ Type="zstd"; Path=$z.Source } } }
+    foreach ($p in @("$PSScriptRoot\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
+    foreach ($cmd in @("7z.exe","7z")) { $sz = Get-Command $cmd -ErrorAction SilentlyContinue; if ($sz) { return @{ Type="7z"; Path=$sz.Source } } }
     return $null
 }
 
@@ -73,7 +70,7 @@ Write-Host ("-" * 60)
 Write-Host (T "Found")
 
 while ($true) {
-    $choice = (Read-Host (T "Prompt")).Trim()
+    [Console]::Write((T "Prompt")); [Console]::Out.Flush(); $choice = (Read-Host).Trim()
     if ($choice -eq "0") { Write-Host (T "Bye"); exit 0 }
     if (-not $choice) { Write-Host (T "Bad"); continue }
     $inc = @{}; $exc = @{}; $doS=$false; $doW=$false; $doC=$false; $doM=$false; $doF=$false; $ok=$true
@@ -134,17 +131,21 @@ $bdir = "backup_{0}" -f (Get-Date -Format "yyyy-MM-dd_HH-mm")
 New-Item -ItemType Directory -Path $bdir -Force | Out-Null
 
 function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
-    $adbArgs = if ($Serial) { "-s `"$Serial`" exec-out `"$RemoteCmd`"" } else { "exec-out `"$RemoteCmd`"" }
     $pAdb = New-Object System.Diagnostics.Process
     $pAdb.StartInfo.FileName = "adb"
-    $pAdb.StartInfo.Arguments = $adbArgs
+    if ($Serial) { $pAdb.StartInfo.Arguments = "-s " + [char]34 + $Serial + [char]34 + " exec-out " + [char]34 + $RemoteCmd + [char]34 }
+    else { $pAdb.StartInfo.Arguments = "exec-out " + [char]34 + $RemoteCmd + [char]34 }
     $pAdb.StartInfo.UseShellExecute = $false
     $pAdb.StartInfo.RedirectStandardOutput = $true
     $pAdb.StartInfo.RedirectStandardError = $true
 
     $pCmp = New-Object System.Diagnostics.Process
     $pCmp.StartInfo.FileName = $comp.Path
-    $pCmp.StartInfo.Arguments = if ($comp.Type -eq "zstd") { "-T0 -6 -f -o `"$OutFile`"" } else { "a -tzstd -mx=6 -si `"$OutFile`"" }
+    if ($comp.Type -eq "zstd") {
+        $pCmp.StartInfo.Arguments = "-T0 -6 -f -o " + [char]34 + $OutFile + [char]34
+    } else {
+        $pCmp.StartInfo.Arguments = "a -tzstd -mx=6 -si " + [char]34 + $OutFile + [char]34
+    }
     $pCmp.StartInfo.UseShellExecute = $false
     $pCmp.StartInfo.RedirectStandardInput = $true
     $pCmp.StartInfo.RedirectStandardOutput = $true
@@ -169,11 +170,11 @@ foreach ($pkg in $selPkgs) {
     Write-Host (Tf "BkApp" @((Get-Date -Format "HH:mm:ss"), $cur, $selPkgs.Count, $pkg))
     $pmOut = (Invoke-AdbC @("shell","pm","path",$pkg) | Select-Object -First 1) -replace "`r","" -replace "^package:",""
     $apkDir = ($pmOut -replace "/[^/]+$","").Trim()
-    $rawBytes += Stream-TarZst "su -c 'tar -cf - -C `"$apkDir`" . --transform=`"s,^\.,apk,`" 2>/dev/null'" "$bdir\$pkg.apk.tar.zst"
-    $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"$pkg/cache`" --exclude=`"$pkg/code_cache`" -C /data/data `"$pkg`" 2>/dev/null'" "$bdir\$pkg.data.tar.zst"
+    $rawBytes += Stream-TarZst "su -c 'tar -cf - -C `"$apkDir`" . --transform=`"s,^\.,apk,`" 2>/dev/null'" (Join-Path $bdir "$pkg.apk.tar.zst")
+    $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"$pkg/cache`" --exclude=`"$pkg/code_cache`" -C /data/data `"$pkg`" 2>/dev/null'" (Join-Path $bdir "$pkg.data.tar.zst")
     $hasExt = ((Invoke-AdbC @("shell","[ -d `"/sdcard/Android/data/$pkg`" ] && echo Y")) -join "") -replace "`r",""
     if ($hasExt.Trim() -eq "Y") {
-        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /sdcard/Android/data `"$pkg`" 2>/dev/null'" "$bdir\$pkg.extdata.tar.zst"
+        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /sdcard/Android/data `"$pkg`" 2>/dev/null'" (Join-Path $bdir "$pkg.extdata.tar.zst")
     }
 }
 
@@ -182,14 +183,14 @@ if ($doS) {
     $lines = foreach ($ns in @("system","secure","global")) {
         Invoke-AdbC @("shell","settings","list",$ns) | ForEach-Object { "${ns}:" + ($_ -replace [char]13, "") }
     }
-    $setFile = "$bdir\_android_settings.txt"
+    $setFile = (Join-Path $bdir "_android_settings.txt")
     [System.IO.File]::WriteAllLines($setFile, $lines, (New-Object System.Text.UTF8Encoding $false))
     $rawBytes += (Get-Item $setFile).Length
 }
 
 if ($doW) {
     Write-Host (Tf "BkWifi" @((Get-Date -Format "HH:mm:ss")))
-    $wifiFile = "$bdir\_wifi_store.xml"
+    $wifiFile = (Join-Path $bdir "_wifi_store.xml")
     $wXml = (Invoke-AdbC @("shell","su -c 'cat /data/misc/apexdata/com.android.wifi/WifiConfigStore.xml 2>/dev/null || cat /data/misc/wifi/WifiConfigStore.xml 2>/dev/null'")) -join "`n"
     if ($wXml.Trim()) {
         [System.IO.File]::WriteAllText($wifiFile, $wXml, (New-Object System.Text.UTF8Encoding $false))
@@ -217,13 +218,13 @@ if ($doM) {
     Write-Host (Tf "BkMod" @((Get-Date -Format "HH:mm:ss")))
     $hasMod = ((Invoke-AdbC @("shell","su -c '[ -d /data/adb/modules ] && echo Y'")) -join "") -replace "`r",""
     if ($hasMod.Trim() -eq "Y") {
-        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /data/adb modules 2>/dev/null'" "$bdir\_adb_modules.tar.zst"
+        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /data/adb modules 2>/dev/null'" (Join-Path $bdir "_adb_modules.tar.zst")
     }
 }
 
 foreach ($fld in $selFolders) {
     Write-Host (Tf "BkFld" @((Get-Date -Format "HH:mm:ss"), $fld))
-    $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"*/.thumbnails`" -C /sdcard `"$fld`" 2>/dev/null'" "$bdir\_sdcard_${fld}.tar.zst"
+    $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"*/.thumbnails`" -C /sdcard `"$fld`" 2>/dev/null'" (Join-Path $bdir "_sdcard_${fld}.tar.zst")
 }
 
 $sw.Stop()

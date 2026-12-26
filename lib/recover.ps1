@@ -34,13 +34,9 @@ function Invoke-AdbC([string[]]$a) { if ($Serial) { & adb -s $Serial @a } else {
 function Fmt-Dur([int]$s) { "{0}m {1:D2}s" -f [math]::Floor($s/60), ($s%60) }
 
 function Find-Decompressor {
-    $z = Get-Command zstd.exe -ErrorAction SilentlyContinue
-    if ($z) { return @{ Type="zstd"; Path=$z.Source } }
-    foreach ($p in @("$PSScriptRoot\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) {
-        if (Test-Path $p) { return @{ Type="7z"; Path=$p } }
-    }
-    $sz = Get-Command 7z.exe -ErrorAction SilentlyContinue
-    if ($sz) { return @{ Type="7z"; Path=$sz.Source } }
+    foreach ($cmd in @("zstd.exe","zstd")) { $z = Get-Command $cmd -ErrorAction SilentlyContinue; if ($z) { return @{ Type="zstd"; Path=$z.Source } } }
+    foreach ($p in @("$PSScriptRoot\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
+    foreach ($cmd in @("7z.exe","7z")) { $sz = Get-Command $cmd -ErrorAction SilentlyContinue; if ($sz) { return @{ Type="7z"; Path=$sz.Source } } }
     return $null
 }
 
@@ -68,12 +64,12 @@ $types = [System.Collections.Generic.List[string]]::new()
 Get-ChildItem -Path $bdir -Filter "*.apk.tar.zst" | Sort-Object Name | ForEach-Object {
     $items.Add(($_.Name -replace "\.apk\.tar\.zst$","")); $types.Add("app")
 }
-if (Test-Path "$bdir\_android_settings.txt") { $items.Add("[System Settings]"); $types.Add("set") }
-if (Test-Path "$bdir\_wifi_store.xml") { $items.Add("[Wi-Fi Networks]"); $types.Add("wifi") }
-if ((Test-Path "$bdir\_contacts.raw") -or (Test-Path "$bdir\_calls.raw") -or (Test-Path "$bdir\_sms.raw")) {
+if (Test-Path (Join-Path $bdir "_android_settings.txt")) { $items.Add("[System Settings]"); $types.Add("set") }
+if (Test-Path (Join-Path $bdir "_wifi_store.xml")) { $items.Add("[Wi-Fi Networks]"); $types.Add("wifi") }
+if ((Test-Path (Join-Path $bdir "_contacts.raw")) -or (Test-Path (Join-Path $bdir "_calls.raw")) -or (Test-Path (Join-Path $bdir "_sms.raw"))) {
     $items.Add("[Contacts, CallLog & SMS]"); $types.Add("call")
 }
-if (Test-Path "$bdir\_adb_modules.tar.zst") { $items.Add("[Root Modules (/data/adb/modules)]"); $types.Add("mod") }
+if (Test-Path (Join-Path $bdir "_adb_modules.tar.zst")) { $items.Add("[Root Modules (/data/adb/modules)]"); $types.Add("mod") }
 Get-ChildItem -Path $bdir -Filter "_sdcard_*.tar.zst" | Sort-Object Name | ForEach-Object {
     $fn = $_.Name -replace "^_sdcard_","" -replace "\.tar\.zst$",""
     $items.Add("[/sdcard/$fn]"); $types.Add("fld:$fn")
@@ -87,7 +83,7 @@ for ($i = 0; $i -lt $total; $i++) { Write-Host ("{0,3}) {1}" -f ($i+1), $items[$
 Write-Host ("-" * 60)
 
 while ($true) {
-    $choice = (Read-Host (T "PItem")).Trim()
+    [Console]::Write((T "PItem")); [Console]::Out.Flush(); $choice = (Read-Host).Trim()
     if ($choice -eq "0") { Write-Host (T "Bye"); exit 0 }
     if (-not $choice) { Write-Host (T "Bad"); continue }
     $inc = @{}; $exc = @{}; $ok = $true
@@ -134,7 +130,7 @@ foreach ($idx in $selIdx) {
         $tmpDir = Join-Path $env:TEMP ("gsi_rec_" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
         $tmpTar = "$tmpDir.tar"
-        Expand-TarZstToTar "$bdir\$name.apk.tar.zst" $tmpTar
+        Expand-TarZstToTar (Join-Path $bdir "$name.apk.tar.zst") $tmpTar
         & tar -xf $tmpTar -C $tmpDir 2>$null
         Remove-Item $tmpTar -Force -ErrorAction SilentlyContinue
         $apks = @(Get-ChildItem -Path $tmpDir -Recurse -Filter "*.apk" | Select-Object -ExpandProperty FullName)
@@ -146,29 +142,29 @@ foreach ($idx in $selIdx) {
             }
         }
         Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path "$bdir\$name.data.tar.zst") {
+        if (Test-Path (Join-Path $bdir "$name.data.tar.zst")) {
             Invoke-AdbC @("shell","am","force-stop",$name) | Out-Null
             $dumpLine = (Invoke-AdbC @("shell","dumpsys package $name | grep -E `"appId=|userId=`" | head -n1") 2>$null) -join ""
             $uid = if ($dumpLine -match "(?:appId|userId)=(\d+)") { $Matches[1] } else { "" }
             if (-not $uid) { $uid = ((Invoke-AdbC @("shell","su -c `"stat -c %u /data/data/$name`"") 2>$null) -join "").Trim() }
             if ($uid -match "^\d+$") {
                 $tt = Join-Path $env:TEMP ("r_d_" + [guid]::NewGuid().ToString("N") + ".tar")
-                Expand-TarZstToTar "$bdir\$name.data.tar.zst" $tt
+                Expand-TarZstToTar (Join-Path $bdir "$name.data.tar.zst") $tt
                 Invoke-AdbC @("push",$tt,"/data/local/tmp/r_d.tar") | Out-Null
                 Remove-Item $tt -Force -ErrorAction SilentlyContinue
                 Invoke-AdbC @("shell","su -c `"rm -rf /data/data/$name/* && tar -xf /data/local/tmp/r_d.tar -C /data/data && chown -R ${uid}:${uid} /data/data/$name && restorecon -RF /data/data/$name && rm -f /data/local/tmp/r_d.tar`"") | Out-Null
             }
         }
-        if (Test-Path "$bdir\$name.extdata.tar.zst") {
+        if (Test-Path (Join-Path $bdir "$name.extdata.tar.zst")) {
             $te = Join-Path $env:TEMP ("r_e_" + [guid]::NewGuid().ToString("N") + ".tar")
-            Expand-TarZstToTar "$bdir\$name.extdata.tar.zst" $te
+            Expand-TarZstToTar (Join-Path $bdir "$name.extdata.tar.zst") $te
             Invoke-AdbC @("push",$te,"/data/local/tmp/r_e.tar") | Out-Null
             Remove-Item $te -Force -ErrorAction SilentlyContinue
             Invoke-AdbC @("shell","su -c `"rm -rf /sdcard/Android/data/$name && tar -xf /data/local/tmp/r_e.tar -C /sdcard/Android/data && rm -f /data/local/tmp/r_e.tar`"") | Out-Null
         }
     }
     elseif ($tp -eq "set") {
-        foreach ($line in (Get-Content "$bdir\_android_settings.txt" -Encoding UTF8)) {
+        foreach ($line in (Get-Content (Join-Path $bdir "_android_settings.txt") -Encoding UTF8)) {
             if ($line -match "^([^:]+):([^=]+)=(.*)$") {
                 $ns = $Matches[1]; $k = $Matches[2]; $v = $Matches[3]
                 if ($k -match "^(android_id|bluetooth_address|device_name|boot_count)$") { continue }
@@ -176,7 +172,7 @@ foreach ($idx in $selIdx) {
             }
         }
     } elseif ($tp -eq "wifi") {
-        Invoke-AdbC @("push","$bdir\_wifi_store.xml","/data/local/tmp/w.xml") | Out-Null
+        Invoke-AdbC @("push",(Join-Path $bdir "_wifi_store.xml"),"/data/local/tmp/w.xml") | Out-Null
         Invoke-AdbC @("shell","su -c `"cmd wifi set-wifi-enabled disabled; D=/data/misc/apexdata/com.android.wifi; [ ! -d `$D ] && D=/data/misc/wifi; cp /data/local/tmp/w.xml `$D/WifiConfigStore.xml && chown system:system `$D/WifiConfigStore.xml && chmod 600 `$D/WifiConfigStore.xml && restorecon `$D/WifiConfigStore.xml && rm -f /data/local/tmp/w.xml; cmd wifi set-wifi-enabled enabled`"") | Out-Null
     } elseif ($tp -eq "call") {
         function Insert-RawRows([string]$Uri, [string]$Fn, [hashtable]$Fields) {
@@ -196,8 +192,8 @@ foreach ($idx in $selIdx) {
                 if ($binds.Count -gt 0) { Invoke-AdbC @("shell","su -c `"content insert --uri $Uri $($binds -join `" `")`"") | Out-Null }
             }
         }
-        if (Test-Path "$bdir\_contacts.raw") {
-            $ctxt = Get-Content "$bdir\_contacts.raw" -Raw -Encoding UTF8
+        if (Test-Path (Join-Path $bdir "_contacts.raw")) {
+            $ctxt = Get-Content (Join-Path $bdir "_contacts.raw") -Raw -Encoding UTF8
             $groups = @{}
             $allowed = @("vnd.android.cursor.item/name","vnd.android.cursor.item/phone_v2","vnd.android.cursor.item/email_v2","vnd.android.cursor.item/note")
             foreach ($row in ($ctxt -split "Row: " | Select-Object -Skip 1)) {
@@ -225,18 +221,18 @@ foreach ($idx in $selIdx) {
                 }
             }
         }
-        Insert-RawRows "content://call_log/calls" "$bdir\_calls.raw" @{number="s";date="l";duration="l";type="i";name="s"}
-        Insert-RawRows "content://sms" "$bdir\_sms.raw" @{address="s";date="l";type="i";body="s";read="i"}
+        Insert-RawRows "content://call_log/calls" (Join-Path $bdir "_calls.raw") @{number="s";date="l";duration="l";type="i";name="s"}
+        Insert-RawRows "content://sms" (Join-Path $bdir "_sms.raw") @{address="s";date="l";type="i";body="s";read="i"}
     } elseif ($tp -eq "mod") {
         $tm = Join-Path $env:TEMP ("r_m_" + [guid]::NewGuid().ToString("N") + ".tar")
-        Expand-TarZstToTar "$bdir\_adb_modules.tar.zst" $tm
+        Expand-TarZstToTar (Join-Path $bdir "_adb_modules.tar.zst") $tm
         Invoke-AdbC @("push",$tm,"/data/local/tmp/r_m.tar") | Out-Null
         Remove-Item $tm -Force -ErrorAction SilentlyContinue
         Invoke-AdbC @("shell","su -c `"mkdir -p /data/adb/modules && tar -xf /data/local/tmp/r_m.tar -C /data/adb && chmod -R 755 /data/adb/modules/*/*.sh 2>/dev/null; restorecon -RF /data/adb/modules && rm -f /data/local/tmp/r_m.tar`"") | Out-Null
     } elseif ($tp -like "fld:*") {
         $fld = $tp.Substring(4)
         $tf = Join-Path $env:TEMP ("r_f_" + [guid]::NewGuid().ToString("N") + ".tar")
-        Expand-TarZstToTar "$bdir\_sdcard_$fld.tar.zst" $tf
+        Expand-TarZstToTar (Join-Path $bdir "_sdcard_$fld.tar.zst") $tf
         Invoke-AdbC @("push",$tf,"/data/local/tmp/r_f.tar") | Out-Null
         Remove-Item $tf -Force -ErrorAction SilentlyContinue
         Invoke-AdbC @("shell","su -c `"tar -xf /data/local/tmp/r_f.tar -C /sdcard && rm -f /data/local/tmp/r_f.tar`"") | Out-Null

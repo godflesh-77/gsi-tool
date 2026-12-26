@@ -1,4 +1,4 @@
-function Say([string]$text, [string]$color = 'White') {
+﻿function Say([string]$text, [string]$color = 'White') {
     Write-Host $text -ForegroundColor $color
 }
 
@@ -66,7 +66,7 @@ if (-not [Environment]::Is64BitProcess) {
 # ==============================================================================
 # Log init
 # ==============================================================================
-$logDir = Join-Path $PSScriptRoot 'logs'
+$logDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'logs'
 if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
 $Script:LOG = Join-Path $logDir "gsi-tool_${Script:TOOL_VERSION}_$ts.log"
