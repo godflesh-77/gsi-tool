@@ -82,8 +82,12 @@ run_user_tool() {
     [ ! -f "$tool_script" ] && { log_err "Missing: $tool_script"; echo "Missing $tool_script" >&2; return 1; }
     local args=(-Lang "$LANG_CODE")
     [ -n "$SERIAL" ] && args+=(-Serial "$SERIAL")
-    log "Running $1 ${args[*]}"
-    bash "$tool_script" "${args[@]}"
+    log "=== START $1 ${args[*]} ==="
+    set -o pipefail
+    bash "$tool_script" "${args[@]}" 2>&1 | tee -a "$LOG"
+    local rc=$?
+    log "=== END $1 (rc=$rc) ==="
+    return $rc
 }
 show_main_menu() {
     clear

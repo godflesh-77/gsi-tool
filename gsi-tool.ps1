@@ -93,8 +93,9 @@ function Invoke-UserTool([string]$ScriptName) {
     }
     $toolArgs = @("-Lang", $Script:LANG)
     if ($Serial) { $toolArgs += @("-Serial", $Serial) }
-    Log "Running $ScriptName $($toolArgs -join ' ')"
-    & $toolPath @toolArgs
+    Log "=== START $ScriptName $($toolArgs -join ' ') ==="
+    & $toolPath @toolArgs 2>&1 | Tee-Object -FilePath $Script:LOG -Append
+    Log "=== END $ScriptName (rc=$LASTEXITCODE) ==="
 }
 # ==============================================================================
 # MENUS
