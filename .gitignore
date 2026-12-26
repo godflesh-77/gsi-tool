@@ -5,6 +5,9 @@
 # --- Runtime artifacts ---
 logs/
 backups/
+backup_*/
+log.txt
+*log*
 
 # --- User-provided images (в корне репо рядом со скриптами) ---
 *.img
@@ -25,8 +28,7 @@ backups/
 arc.sh
 arc.cmd
 *.patch
-apply-*.py
-gsi-tool-*.patch
+*.py
 
 # --- Local tool binaries (обычно из platform-tools / 7-Zip) ---
 adb.exe

@@ -39,6 +39,8 @@ Cross-platform utility for flashing Generic System Images (GSI), managing slots,
 - **GKI kernel flashing** (`boot` + `vendor_boot`) into the active slot
 - **Emergency restore** — dual-write kernels into both slots + `set_active a`
 - **Recovery ZIP sideload** — flashes `.zip` recovery packages (e.g., preparation scripts, Magisk) via `adb sideload`
+- **User data & apps backup / restore (Service Menu 6 & 7)** — interactive backup and migration of user apps (APK + `/data/data` + `/sdcard/Android/data` + auto-AppOps), system settings, Wi-Fi networks, Contacts/CallLog/SMS, root modules (`/data/adb/modules`), and `/sdcard` folders into cross-platform `.tar.zst` archives (requires root)
+- **Modular architecture (`lib/`)** — shared modules (`i18n`, `core`, `images`, `flash`, `backup`, `recover`) for both Linux and Windows
 - **Full logging** of every operation into `logs/`
 - **Ctrl+C protection** in critical sections (Linux)
 - **Multilingual UI** EN/RU with auto-detect and `-Lang` / `--lang=` flags
@@ -77,8 +79,8 @@ Cross-platform utility for flashing Generic System Images (GSI), managing slots,
 
 ### Linux
 
-1. Download `gsi-tool.sh` from the release.
-2. Make it executable: `chmod +x gsi-tool.sh`
+1. Download and extract `gsi-tool-<version>.tar.gz` (or `.zip`) from the release so that `gsi-tool.sh` and the `lib/` folder stay together.
+2. Make scripts executable: `chmod +x gsi-tool.sh lib/*.sh`
 3. Make sure `adb` / `fastboot` from platform-tools 33.0.0+ are in `PATH`.
 4. (Optional, for fast backup and decompression progress) install `pv` and `lz4`:
 
@@ -129,7 +131,7 @@ Bash: `./gsi-tool.sh --serial=ABC123 --strict-versions`
 > ⚠️ **CRITICAL: /data backups are for disaster recovery, NOT for ROM migration.**
 > The `/data` backup captures the entire user partition, including system framework settings, databases, and keystore.
 > - **DO NOT** restore this backup after switching to a **different custom ROM** (e.g., InfinityX → EvolutionX). It will overwrite the new ROM's incompatible system files and cause a bootloop.
-> - **USE** tools like *Migrate* or *NeoBackup* for migrating between different ROMs.
+> - **USE** the built-in **User Backup / Restore** (Service Menu options `6` and `7`) or tools like *Migrate* / *NeoBackup* for migrating apps, settings, Wi-Fi, and contacts between different ROMs.
 > - **USE THIS BACKUP ONLY** for disaster recovery on the **same ROM** (e.g., rolling back a failed update, restoring after an accidental `fastboot -w`).
 
 ---

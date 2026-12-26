@@ -10,10 +10,13 @@
 - [ ] Slot A → B clone — duplicate system/vendor/boot/dtbo
 - [ ] Auto-defragment super — defragment the `super` container via lptools
 - [ ] `lpmake` on-device — rebuild super on the device if GSI doesn't fit
-- [ ] Unify backup logic between `.sh` and `.ps1` (single archive format)
 - [ ] `set -u` in Linux (after auditing all variables)
 - [ ] Merge helper calls into `super_prep` (Linux)
 - [ ] Final smoke test on a live GSI (Lunaris)
+
+## Done in 1.2.0 (2026-12-26)
+- [x] Modularize `gsi-tool.sh` and `gsi-tool.ps1` into `lib/` modules and update `arc.sh` / `arc.cmd`
+- [x] Unify backup/restore logic between `.sh` and `.ps1` (`lib/backup.*` & `lib/recover.*` in `.tar.zst` format)
 
 ## Done in 1.1.0 (2026-10-15)
 - [x] `-Admin` flag (Windows) — UAC self-relaunch with argument forwarding

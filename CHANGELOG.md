@@ -8,6 +8,14 @@ Versioning: [SemVer](https://semver.org/).
 
 _(nothing yet)_
 
+## — 2026-12-26
+
+- **Architectural refactor & cross-platform user backup/restore.** Monolithic scripts split into `lib/` modules; interactive app/settings/Wi-Fi/contacts/modules/sdcard backup and restore integrated on both platforms.
+
+### Added
+- **User Backup & Restore (Service Menu 6 & 7, both platforms).** New `lib/backup.sh` + `lib/recover.sh` (Linux) and `lib/backup.ps1` + `lib/recover.ps1` (Windows) modules supporting selective ranges (`all -5 -10-12`), user apps (APK + `/data/data` + `/sdcard/Android/data` + AppOps permissions), system settings, Wi-Fi networks, Contacts/CallLog/SMS, `/data/adb/modules`, and `/sdcard` folders in unified `.tar.zst` format.
+- **Modular `lib/` architecture.** Split `gsi-tool.sh` and `gsi-tool.ps1` into focused modules (`i18n`, `core`, `images`, `flash`, `backup`, `recover`) and updated `arc.sh` / `arc.cmd` release packagers to bundle `lib/`.
+
 ## [1.1.6] — 2026-11-01
 
 - **Hotfix.** Devices reporting `fastbootd` in `fastboot devices` were never

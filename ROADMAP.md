@@ -1,5 +1,9 @@
 # Roadmap
 
+## Done in 1.2.0 (2026-12-26)
+- **Modular `lib/` architecture** — split monolithic `gsi-tool.sh` and `gsi-tool.ps1` into `i18n`, `core`, `images`, `flash`, `backup`, and `recover` modules; updated `arc.sh` / `arc.cmd` to package `lib/`.
+- **Unified cross-platform user backup & restore** — interactive backup and recovery of apps (APK + data + AppOps), system settings, Wi-Fi, contacts/calls/SMS, root modules, and `/sdcard` folders in `.tar.zst` format across Linux and Windows.
+
 ## Done in 1.1.0 (2026-10-15)
 - **`-Admin` flag (Windows)** — UAC self-relaunch with argument forwarding.
 - **Windows Terminal detection** in `.cmd` launcher (falls back to plain PowerShell).
@@ -63,7 +67,6 @@
 - **Slot A → B clone** — duplicate `system`/`vendor`/`boot`/`dtbo` for safe experiments.
 - **Auto-defragment super** — defragment the `super` container via `lptools`.
 - **`lpmake` on-device** — rebuild super on the device if GSI doesn't fit after delete.
-- **Unify backup logic** between `.sh` and `.ps1` (single archive format).
 - **`set -u` in Linux** — after auditing all variables.
 - **Merge helper calls** into `super_prep` (Linux).
 - **Final smoke test** on a live GSI (Lunaris) before publishing.
