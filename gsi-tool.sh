@@ -89,62 +89,83 @@ run_user_tool() {
     log "=== END $1 (rc=$rc) ==="
     return $rc
 }
-show_main_menu() {
+show_device_info() {
     clear
-    echo "$(t MainMenuTitle) $FULL_VERSION (Linux)" >&2
-    echo "$(t LogFile): $LOG" >&2
-    echo "========================================================" >&2
-    echo "  1. $(t MenuCheckDev)" >&2
-    echo "  2. $(t MenuFromAndroid)" >&2
-    echo "  3. $(t MenuFromRecovery)" >&2
-    echo "  4. $(t MenuFromBoot)" >&2
-    echo "  5. $(t MenuAlreadyFb)" >&2
-    echo "  6. $(t ServiceMenu)" >&2
-    echo "  0. $(t Exit)" >&2
-    echo "========================================================" >&2
-    local raw
-    read -rp "$(t Input)" raw
-    MENU_CHOICE=$(sanitize_choice "$raw")
-    log "Main menu: choice=[$MENU_CHOICE]"
+    echo "==== $(t MenuCheckDev) ====" >&2
+    local a_args=() f_args=()
+    [ -n "$SERIAL" ] && a_args+=("-s" "$SERIAL") && f_args+=("-s" "$SERIAL")
+    echo "-- ADB --" >&2
+    local adb_out; adb_out=$(adb "${a_args[@]}" devices 2>/dev/null | tr -d "
+")
+    echo "$adb_out" >&2
+    if echo "$adb_out" | grep -qE "[[:space:]](device|recovery)$"; then
+        local m v b su; m=$(adb "${a_args[@]}" shell getprop ro.product.model 2>/dev/null | tr -d "
+")
+        v=$(adb "${a_args[@]}" shell getprop ro.build.version.release 2>/dev/null | tr -d "
+")
+        b=$(adb "${a_args[@]}" shell getprop ro.build.display.id 2>/dev/null | tr -d "
+")
+        su=$(adb "${a_args[@]}" shell "su -c id 2>/dev/null || id" 2>/dev/null | tr -d "
+" | head -n1)
+        echo "  Model   : ${m:-unknown}" >&2; echo "  Android : ${v:-unknown} ($b)" >&2; echo "  Shell/SU: ${su:-none}" >&2
+        log "Device info (ADB): model=$m android=$v su=$su"
+    fi
+    echo "" >&2; echo "-- Fastboot --" >&2
+    local fb_out; fb_out=$(fastboot "${f_args[@]}" devices 2>/dev/null | tr -d "
+")
+    echo "$fb_out" >&2
+    if echo "$fb_out" | grep -qE "fastbootd?$"; then
+        local p u sc cs us; p=$(fb_getvar product); u=$(fb_getvar unlocked); sc=$(fb_getvar slot-count); cs=$(fb_getvar current-slot); us=$(fb_getvar is-userspace)
+        echo "  Product : ${p:-unknown} | Unlocked: ${u:-unknown} | Slots: ${sc:-1} (${cs:-n/a}) | Userspace: ${us:-no}" >&2
+        log "Device info (FB): product=$p unlocked=$u slots=$sc current=$cs userspace=$us"
+    fi
 }
 
+show_main_menu() {
+    clear; echo "$(t MainMenuTitle) $FULL_VERSION (Linux)" >&2; echo "$(t LogFile): $LOG" >&2
+    echo "========================================================" >&2
+    echo "  1. $(t MenuCheckDev)" >&2; echo "  2. $(t MenuBackup)" >&2
+    echo "  3. $(t MenuFlash)" >&2; echo "  4. $(t MenuService)" >&2; echo "  0. $(t Exit)" >&2
+    echo "========================================================" >&2
+    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Main menu: choice=[$MENU_CHOICE]"
+}
+show_backup_menu() {
+    clear; echo "==== $(t MenuBackup) ====" >&2
+    echo "  1. $(t UserBackupMenu)" >&2; echo "  2. $(t UserRecoverMenu)" >&2
+    echo "  3. $(t Backing)" >&2; echo "  4. $(t PartBackupMenu)" >&2; echo "  0. $(t Back)" >&2
+    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Backup menu: choice=[$MENU_CHOICE]"
+}
+show_flash_entry_menu() {
+    clear; echo "==== $(t FlashEntryTitle) ====" >&2
+    echo "  1. $(t MenuFromAndroid)" >&2; echo "  2. $(t MenuFromRecovery)" >&2
+    echo "  3. $(t MenuFromBoot)" >&2; echo "  4. $(t MenuAlreadyFb)" >&2; echo "  0. $(t Back)" >&2
+    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Flash entry menu: choice=[$MENU_CHOICE]"
+}
 show_action_menu() {
     clear
-    tf ActiveSlotLine "$CURRENT_SLOT" "$IS_AB_DEVICE" >&2
+    echo "==== $(t MenuFlash) ====" >&2
+    echo "  1. $(t ActionUpdate)" >&2; echo "  2. $(t ActionReset)" >&2; echo "  3. $(t ActionSlot)" >&2
+    echo "  4. $(t ActionSwitch)" >&2; echo "  5. $(t ActionDirty)" >&2; echo "  0. $(t Back)" >&2
     echo "========================================================" >&2
-    echo "  1. $(t ActionUpdate)" >&2
-    echo "  2. $(t ActionReset)" >&2
-    echo "  3. $(t ActionSlot)" >&2
-    echo "  4. $(t ActionSwitch)" >&2
-    echo "  5. $(t ActionDirty)" >&2
-    echo "  0. $(t Back)" >&2
-    echo "========================================================" >&2
-    local raw
-    read -rp "$(t Input)" raw
-    MENU_CHOICE=$(sanitize_choice "$raw")
-    log "Action menu: choice=[$MENU_CHOICE]"
+    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Action menu: choice=[$MENU_CHOICE]"
 }
-
 show_service_menu() {
-    clear
-    echo "==== $(t ServiceMenu) ====" >&2
-    echo "  1. $(t Backing)" >&2
-    echo "  2. $(t FlashingGki)" >&2
-    echo "  3. $(t EmergencyFix)" >&2
-    echo "  4. $(t PartBackupMenu)" >&2
-    echo "  5. $(t SideloadMenu)" >&2
-    echo "  6. $(t UserBackupMenu)" >&2
-    echo "  7. $(t UserRecoverMenu)" >&2
-    echo "  0. $(t Back)" >&2
-    local raw
-    read -rp "$(t Input)" raw
-    MENU_CHOICE=$(sanitize_choice "$raw")
-    log "Service menu: choice=[$MENU_CHOICE]"
+    clear; echo "==== $(t MenuService) ====" >&2
+    echo "  1. $(t FlashingGki)" >&2; echo "  2. $(t EmergencyFix)" >&2; echo "  3. $(t SideloadMenu)" >&2; echo "  0. $(t Back)" >&2
+    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Service menu: choice=[$MENU_CHOICE]"
+}
+connect_fastbootd() {
+    while true; do
+        show_flash_entry_menu; local f="$MENU_CHOICE"; [ "$f" = "0" ] && return 1
+        case "$f" in
+            1|2) wait_for_adb && { adb_ reboot fastboot; wait_for_fastboot && return 0; } ;;
+            3) wait_for_fastboot && { fb_tolerant reboot fastboot; wait_for_fastboot && return 0; } ;;
+            4) wait_for_fastboot && return 0 ;;
+        esac
+        pause
+    done
 }
 
-# ==============================================================================
-# Do-Flash
-# ==============================================================================
 do_flash() {
     local mode="$1"
     log "=== Do-Flash mode=$mode ==="
@@ -218,91 +239,38 @@ do_flash() {
 # ==============================================================================
 # MAIN FLOW
 # ==============================================================================
-check_tool_versions
-problems=$?
+check_tool_versions; problems=$?
 if [ "$problems" -gt 0 ]; then
-    if [ "$STRICT_VERSIONS" = "yes" ]; then
-        echo "$(t StrictFail)" >&2
-        log_err "Strict version check failed ($problems problem(s)); aborting"
-        exit 1
-    fi
-    echo "$(t ToolsWarn)" >&2
-    confirm || exit 1
+    [ "$STRICT_VERSIONS" = "yes" ] && { echo "$(t StrictFail)" >&2; exit 1; }
+    echo "$(t ToolsWarn)" >&2; confirm || exit 1
 fi
-
 while true; do
-    PROCEED=0
-    while [ $PROCEED -eq 0 ]; do
-        show_main_menu
-        c="$MENU_CHOICE"
-        case "$c" in
-            0) log "Exit from main menu"; trap - INT; stty sane 2>/dev/null || true; adb kill-server >/dev/null 2>&1 || true; exit 0 ;;
-            6)
-                while true; do
-                    show_service_menu
-                    s="$MENU_CHOICE"
-                    [ "$s" = "0" ] && break
-                    case "$s" in
-                        1) backup_data_stream ;;
-                        2) flash_gki_cores ;;
-                        3) emergency_slot_fix ;;
-                        5) sideload_recovery_zip ;;
-                        6) run_user_tool backup.sh ;;
-                        7) run_user_tool recover.sh ;;
-                        4) backup_critical_partitions ;;
-                        *) log "Unknown service choice: [$s]" ;;
-                    esac
-                done
-                ;;
-            5) wait_for_fastboot && PROCEED=1 ;;
-            4) wait_for_fastboot && { fb_tolerant reboot fastboot; wait_for_fastboot && PROCEED=1; } ;;
-            3) wait_for_adb && { adb_ reboot fastboot; wait_for_fastboot && PROCEED=1; } ;;
-            2) wait_for_adb && { adb_ reboot fastboot; wait_for_fastboot && PROCEED=1; } ;;
-            1)
-                echo "-- ADB --" >&2
-                if [ -n "$SERIAL" ]; then adb -s "$SERIAL" devices </dev/null; else adb devices </dev/null; fi
-                echo "-- Fastboot --" >&2
-                if [ -n "$SERIAL" ]; then fastboot -s "$SERIAL" devices </dev/null; else fastboot devices </dev/null; fi
-                ;;
-            *) log "Unknown main menu choice: [$c]" ;;
-        esac
-        [ $PROCEED -eq 0 ] && pause
-    done
-
-    check_bootloader_unlocked || { pause; continue; }
-    [ "$(get_slot_count)" = "1" ] && IS_AB_DEVICE="no" || IS_AB_DEVICE="yes"
-    CURRENT_SLOT=$(get_current_slot)
-    log "A/B=$IS_AB_DEVICE CURRENT_SLOT=$CURRENT_SLOT"
-
-    BACK=0
-    while [ $BACK -eq 0 ]; do
-        show_action_menu
-        a="$MENU_CHOICE"
-        case "$a" in
-            0) log "Back to main menu"; BACK=1 ;;
-            4)
-                if [ "$IS_AB_DEVICE" != "yes" ]; then echo "$(t NotAb)" >&2; pause; continue; fi
-                new=$([ "$CURRENT_SLOT" = "a" ] && echo b || echo a)
-                if is_userspace; then
-                    log_warn "set_active in fastbootd: may fail on MTK"
-                    echo "$(t SetActiveWarn)" >&2
-                    confirm "$(t SetActiveTry)" || continue
-                fi
-                if fb set_active "$new"; then
-                    CURRENT_SLOT="$new"
-                    log "Switched active slot to $CURRENT_SLOT"
-                    tf CurrentSlotMsg "$CURRENT_SLOT" >&2
-                else
-                    log_err "set_active $new FAILED"
-                    echo "$(t SetActiveFail)" >&2
-                fi
-                pause
-                ;;
-            1) do_flash update ;;
-            2) do_flash reset ;;
-            3) do_flash slot ;;
-            5) do_flash dirty ;;
-            *) log "Unknown action menu choice: [$a]" ;;
-        esac
-    done
+    show_main_menu; c="$MENU_CHOICE"
+    case "$c" in
+        0) log "Exit from main menu"; trap - INT; stty sane 2>/dev/null || true; adb kill-server >/dev/null 2>&1 || true; exit 0 ;;
+        1) show_device_info; pause ;;
+        2) while true; do show_backup_menu; b="$MENU_CHOICE"; [ "$b" = "0" ] && break
+               case "$b" in 1) run_user_tool backup.sh ;; 2) run_user_tool recover.sh ;; 3) backup_data_stream ;; 4) backup_critical_partitions ;; esac; pause
+           done ;;
+        3) while true; do
+               show_action_menu; a="$MENU_CHOICE"; [ "$a" = "0" ] && break
+               [[ "$a" =~ ^[1-5]$ ]] || continue
+               connect_fastbootd || continue
+               check_bootloader_unlocked || { pause; continue; }
+               [ "$(get_slot_count)" = "1" ] && IS_AB_DEVICE="no" || IS_AB_DEVICE="yes"
+               CURRENT_SLOT=$(get_current_slot); log "A/B=$IS_AB_DEVICE CURRENT_SLOT=$CURRENT_SLOT"
+               tf ActiveSlotLine "$CURRENT_SLOT" "$IS_AB_DEVICE" >&2
+               case "$a" in
+                   1) do_flash update ;; 2) do_flash reset ;; 3) do_flash slot ;; 5) do_flash dirty ;;
+                   4) [ "$IS_AB_DEVICE" != "yes" ] && { echo "$(t NotAb)" >&2; pause; continue; }
+                      new=$([ "$CURRENT_SLOT" = "a" ] && echo b || echo a)
+                      if is_userspace; then echo "$(t SetActiveWarn)" >&2; confirm "$(t SetActiveTry)" || continue; fi
+                      if fb set_active "$new"; then CURRENT_SLOT="$new"; tf CurrentSlotMsg "$CURRENT_SLOT" >&2; else echo "$(t SetActiveFail)" >&2; fi; pause ;;
+               esac
+           done ;;
+        4) while true; do show_service_menu; s="$MENU_CHOICE"; [ "$s" = "0" ] && break
+               case "$s" in 1) flash_gki_cores ;; 2) emergency_slot_fix ;; 3) sideload_recovery_zip ;; esac; pause
+           done ;;
+        *) pause ;;
+    esac
 done
