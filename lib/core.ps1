@@ -92,9 +92,9 @@ function Get-ExePath([string]$name) {
 function Find-7Zip {
     $Script:SEVENZIP = $null
     $candidates = @(
-        (Join-Path $PSScriptRoot '7z.exe'),
-        (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
+        (Join-Path (Split-Path -Parent $PSScriptRoot) '7z.exe'),
+        $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles '7-Zip\7z.exe' }),
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe' })
     )
     foreach ($p in $candidates) {
         if (-not $p) { continue }
