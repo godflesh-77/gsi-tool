@@ -9,6 +9,8 @@ function _Ub-Sz([long]$b) {
     elseif ($b -ge 1KB) { "{0:N2} KiB" -f ($b/1KB) } else { "$b B" }
 }
 
+function _Ub-Out([string]$m) { Write-Host $m; LogRaw "$m" }
+function _Ub-Read([string]$p) { [Console]::Write($p); $ans = (Read-Host).Trim(); LogRaw "[INPUT] $p -> $ans"; return $ans }
 function Invoke-UserBackup {
     Log "=== START Invoke-UserBackup ==="
 function Find-Compressor {
@@ -19,7 +21,7 @@ function Find-Compressor {
 }
 
 $comp = Find-Compressor
-if (-not $comp) { Write-Host (T "UbNoZstd") -ForegroundColor Red; return }
+if (-not $comp) { _Ub-Out (T "UbNoZstd") -ForegroundColor Red; return }
 
 $st = ""
 for ($w = 0; $w -lt 15; $w++) {
@@ -27,7 +29,7 @@ for ($w = 0; $w -lt 15; $w++) {
     if ($st -eq "device") { break }
     Start-Sleep -Seconds 1
 }
-if ($st -ne "device") { Write-Host (T "UbNoAdb"); return }
+if ($st -ne "device") { _Ub-Out (T "UbNoAdb"); return }
 
 $st = ""
 for ($w = 0; $w -lt 15; $w++) {
@@ -35,24 +37,24 @@ for ($w = 0; $w -lt 15; $w++) {
     if ($st -eq "device") { break }
     Start-Sleep -Seconds 1
 }
-if ($st -ne "device") { Write-Host (T "UbNoAdb"); return }
+if ($st -ne "device") { _Ub-Out (T "UbNoAdb"); return }
 
 $pkgs = @(_Ub-Adb @("shell","pm","list","packages","-3") 2>$null | ForEach-Object { ($_ -replace "`r","" -replace "^package:","").Trim() } | Where-Object { $_ } | Sort-Object)
 $total = $pkgs.Count
-if ($total -eq 0) { Write-Host (T "UbNoAdb"); return }
-if (((_Ub-Adb @("shell","su -c id") 2>$null) -join "") -notmatch "uid=0") { Write-Host (T "UbNoRoot") -ForegroundColor Red; return }
+if ($total -eq 0) { _Ub-Out (T "UbNoAdb"); return }
+if (((_Ub-Adb @("shell","su -c id") 2>$null) -join "") -notmatch "uid=0") { _Ub-Out (T "UbNoRoot") -ForegroundColor Red; return }
 
-Write-Host ((T "UbHead") -f @($total))
+_Ub-Out ((T "UbHead") -f @($total))
 Write-Host ("-" * 60)
-Write-Host (T "UbExit")
+_Ub-Out (T "UbExit")
 for ($i = 0; $i -lt $total; $i++) { Write-Host ("{0,3}) {1}" -f ($i+1), $pkgs[$i]) }
 Write-Host ("-" * 60)
-Write-Host (T "UbFound")
+_Ub-Out (T "UbFound")
 
 while ($true) {
     [Console]::Write((T "UbPrompt")); [Console]::Out.Flush(); $choice = (Read-Host).Trim()
-    if ($choice -eq "0") { Write-Host (T "UbBye"); return }
-    if (-not $choice) { Write-Host (T "UbBad"); continue }
+    if ($choice -eq "0") { _Ub-Out (T "UbBye"); return }
+    if (-not $choice) { _Ub-Out (T "UbBad"); continue }
     $inc = @{}; $exc = @{}; $doS=$false; $doW=$false; $doC=$false; $doM=$false; $doF=$false; $ok=$true
     foreach ($tok in ($choice -split "[\s,]+")) {
         switch -Regex ($tok.ToUpper()) {
@@ -82,7 +84,7 @@ while ($true) {
         }
     }
     if ($ok -and ($selPkgs.Count -gt 0 -or $doS -or $doW -or $doC -or $doM -or $doF)) { break }
-    Write-Host (T "UbBad")
+    _Ub-Out (T "UbBad")
 }
 $selFolders = @()
 if ($doF) {
@@ -159,7 +161,7 @@ foreach ($pkg in $selPkgs) {
 }
 
 if ($doS) {
-    Write-Host ((T "UbBkSet") -f @((Get-Date -Format "HH:mm:ss")))
+    _Ub-Out ((T "UbBkSet") -f @((Get-Date -Format "HH:mm:ss")))
     $lines = foreach ($ns in @("system","secure","global")) {
         _Ub-Adb @("shell","settings","list",$ns) | ForEach-Object { "${ns}:" + ($_ -replace [char]13, "") }
     }
@@ -169,7 +171,7 @@ if ($doS) {
 }
 
 if ($doW) {
-    Write-Host ((T "UbBkWifi") -f @((Get-Date -Format "HH:mm:ss")))
+    _Ub-Out ((T "UbBkWifi") -f @((Get-Date -Format "HH:mm:ss")))
     $wifiFile = (Join-Path $bdir "_wifi_store.xml")
     $wXml = (_Ub-Adb @("shell","su -c 'cat /data/misc/apexdata/com.android.wifi/WifiConfigStore.xml 2>/dev/null || cat /data/misc/wifi/WifiConfigStore.xml 2>/dev/null'")) -join "`n"
     if ($wXml.Trim()) {
@@ -179,7 +181,7 @@ if ($doW) {
 }
 
 if ($doC) {
-    Write-Host ((T "UbBkCall") -f @((Get-Date -Format "HH:mm:ss")))
+    _Ub-Out ((T "UbBkCall") -f @((Get-Date -Format "HH:mm:ss")))
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
     $cMap = @{
         "_contacts.raw" = "su -c 'content query --uri content://com.android.contacts/data --projection raw_contact_id:mimetype:data1:data2'"
@@ -195,7 +197,7 @@ if ($doC) {
 }
 
 if ($doM) {
-    Write-Host ((T "UbBkMod") -f @((Get-Date -Format "HH:mm:ss")))
+    _Ub-Out ((T "UbBkMod") -f @((Get-Date -Format "HH:mm:ss")))
     $hasMod = ((_Ub-Adb @("shell","su -c '[ -d /data/adb/modules ] && echo Y'")) -join "") -replace "`r",""
     if ($hasMod.Trim() -eq "Y") {
         $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /data/adb modules 2>/dev/null'" (Join-Path $bdir "_adb_modules.tar.zst")

@@ -13,21 +13,21 @@ function Find-Decompressor {
 }
 
 $decomp = Find-Decompressor
-if (-not $decomp) { Write-Host (T "UbNoZstd") -ForegroundColor Red; return }
+if (-not $decomp) { _Ub-Out (T "UbNoZstd") -ForegroundColor Red; return }
 
 $dirs = @(Get-ChildItem -Directory -Filter "backup_*" | Sort-Object Name | Select-Object -ExpandProperty Name)
-if ($dirs.Count -eq 0) { Write-Host (T "UrNoDirs"); return }
+if ($dirs.Count -eq 0) { _Ub-Out (T "UrNoDirs"); return }
 if ($dirs.Count -eq 1) {
-    $bdir = $dirs[0]; Write-Host ((T "UrSelDir") -f @($bdir))
+    $bdir = $dirs[0]; _Ub-Out ((T "UrSelDir") -f @($bdir))
 } else {
-    Write-Host (T "UrMultiDir"); Write-Host (T "UbExit")
+    _Ub-Out (T "UrMultiDir"); _Ub-Out (T "UbExit")
     for ($i = 0; $i -lt $dirs.Count; $i++) { Write-Host ("{0,3}) {1}" -f ($i+1), $dirs[$i]) }
     while ($true) {
-        $dIdx = (Read-Host ((T "UrPDir") -f @($dirs.Count))).Trim()
-        if ($dIdx -eq "0") { Write-Host (T "UbBye"); return }
+        $dIdx = _Ub-Read ((T "UrPDir") -f @($dirs.Count))
+        if ($dIdx -eq "0") { _Ub-Out (T "UbBye"); return }
         if (-not $dIdx) { $bdir = $dirs[-1]; break }
         if ($dIdx -match "^\d+$" -and [int]$dIdx -ge 1 -and [int]$dIdx -le $dirs.Count) { $bdir = $dirs[[int]$dIdx - 1]; break }
-        Write-Host (T "UbBad")
+        _Ub-Out (T "UbBad")
     }
 }
 
@@ -48,16 +48,16 @@ Get-ChildItem -Path $bdir -Filter "_sdcard_*.tar.zst" | Sort-Object Name | ForEa
 }
 
 $total = $items.Count
-if ($total -eq 0) { Write-Host (T "UbBad"); return }
+if ($total -eq 0) { _Ub-Out (T "UbBad"); return }
 Write-Host ("-" * 60)
-Write-Host ((T "UrItems") -f @($bdir, $total)); Write-Host (T "UbExit")
+_Ub-Out ((T "UrItems") -f @($bdir, $total)); _Ub-Out (T "UbExit")
 for ($i = 0; $i -lt $total; $i++) { Write-Host ("{0,3}) {1}" -f ($i+1), $items[$i]) }
 Write-Host ("-" * 60)
 
 while ($true) {
     [Console]::Write((T "UrPItem")); [Console]::Out.Flush(); $choice = (Read-Host).Trim()
-    if ($choice -eq "0") { Write-Host (T "UbBye"); return }
-    if (-not $choice) { Write-Host (T "UbBad"); continue }
+    if ($choice -eq "0") { _Ub-Out (T "UbBye"); return }
+    if (-not $choice) { _Ub-Out (T "UbBad"); continue }
     $inc = @{}; $exc = @{}; $ok = $true
     foreach ($tok in ($choice -split "[\s,]+")) {
         switch -Regex ($tok.ToUpper()) {
@@ -72,10 +72,10 @@ while ($true) {
     $selIdx = @()
     if ($ok) { for ($i = 1; $i -le $total; $i++) { if ($inc.ContainsKey($i) -and -not $exc.ContainsKey($i)) { $selIdx += ($i - 1) } } }
     if ($ok -and $selIdx.Count -gt 0) { break }
-    Write-Host (T "UbBad")
+    _Ub-Out (T "UbBad")
 }
 
-if (((_Ub-Adb @("shell","su -c id") 2>$null) -join "") -notmatch "uid=0") { Write-Host (T "UbNoRoot") -ForegroundColor Red; return }
+if (((_Ub-Adb @("shell","su -c id") 2>$null) -join "") -notmatch "uid=0") { _Ub-Out (T "UbNoRoot") -ForegroundColor Red; return }
 
 function Expand-TarZstToTar([string]$ZstFile, [string]$TarFile) {
     if ($decomp.Type -eq "zstd") {
