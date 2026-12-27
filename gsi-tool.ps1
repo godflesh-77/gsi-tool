@@ -76,12 +76,7 @@ $Script:LANG = Resolve-Language
 if ($Version) { Write-Host "gsi-tool $($Script:FULL_VERSION) (PowerShell)"; exit 0 }
 if ($Help) { Write-Host (T "HelpText"); exit 0 }
 
-$logDir = Join-Path $PSScriptRoot "logs"
-New-Item -ItemType Directory -Path $logDir -Force | Out-Null
-$Script:LOG = Join-Path $logDir ("gsi-tool_{0}.log" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
-LogRaw "=== SESSION START $(Get-Date) ==="
-LogRaw "Version: $($Script:TOOL_VERSION) | Build: $($Script:BUILD) | Lang: $($Script:LANG) | Serial: $(if ($Serial) { $Serial } else { "(auto)" })"
-
+$logDir
 
 function Show-DeviceInfo {
     Clear-Host; Say "==== $(T 'MenuCheckDev') ====" 'Cyan'

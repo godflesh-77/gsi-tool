@@ -99,7 +99,7 @@ foreach ($idx in $selIdx) {
     $cur++; $name = $items[$idx]; $tp = $types[$idx]
     Log ((T "UrRest") -f @((Get-Date -Format "HH:mm:ss"), $cur, $selIdx.Count, $name)); Write-Host ((T "UrRest") -f @((Get-Date -Format "HH:mm:ss"), $cur, $selIdx.Count, $name))
     if ($tp -eq "app") {
-        $tmpDir = Join-Path $env:TEMP ("gsi_rec_" + [guid]::NewGuid().ToString("N"))
+        $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gsi_rec_" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
         $tmpTar = "$tmpDir.tar"
         Expand-TarZstToTar (Join-Path $bdir "$name.apk.tar.zst") $tmpTar
@@ -120,7 +120,7 @@ foreach ($idx in $selIdx) {
             $uid = if ($dumpLine -match "(?:appId|userId)=(\d+)") { $Matches[1] } else { "" }
             if (-not $uid) { $uid = ((_Ub-Adb @("shell","su -c `"stat -c %u /data/data/$name`"") 2>$null) -join "").Trim() }
             if ($uid -match "^\d+$") {
-                $tt = Join-Path $env:TEMP ("r_d_" + [guid]::NewGuid().ToString("N") + ".tar")
+                $tt = Join-Path ([System.IO.Path]::GetTempPath()) ("r_d_" + [guid]::NewGuid().ToString("N") + ".tar")
                 Expand-TarZstToTar (Join-Path $bdir "$name.data.tar.zst") $tt
                 _Ub-Adb @("push",$tt,"/data/local/tmp/r_d.tar") | Out-Null
                 Remove-Item $tt -Force -ErrorAction SilentlyContinue
@@ -128,7 +128,7 @@ foreach ($idx in $selIdx) {
             }
         }
         if (Test-Path (Join-Path $bdir "$name.extdata.tar.zst")) {
-            $te = Join-Path $env:TEMP ("r_e_" + [guid]::NewGuid().ToString("N") + ".tar")
+            $te = Join-Path ([System.IO.Path]::GetTempPath()) ("r_e_" + [guid]::NewGuid().ToString("N") + ".tar")
             Expand-TarZstToTar (Join-Path $bdir "$name.extdata.tar.zst") $te
             _Ub-Adb @("push",$te,"/data/local/tmp/r_e.tar") | Out-Null
             Remove-Item $te -Force -ErrorAction SilentlyContinue
@@ -196,14 +196,14 @@ foreach ($idx in $selIdx) {
         Insert-RawRows "content://call_log/calls" (Join-Path $bdir "_calls.raw") @{number="s";date="l";duration="l";type="i";name="s"}
         Insert-RawRows "content://sms" (Join-Path $bdir "_sms.raw") @{address="s";date="l";type="i";body="s";read="i"}
     } elseif ($tp -eq "mod") {
-        $tm = Join-Path $env:TEMP ("r_m_" + [guid]::NewGuid().ToString("N") + ".tar")
+        $tm = Join-Path ([System.IO.Path]::GetTempPath()) ("r_m_" + [guid]::NewGuid().ToString("N") + ".tar")
         Expand-TarZstToTar (Join-Path $bdir "_adb_modules.tar.zst") $tm
         _Ub-Adb @("push",$tm,"/data/local/tmp/r_m.tar") | Out-Null
         Remove-Item $tm -Force -ErrorAction SilentlyContinue
         _Ub-Adb @("shell","su -c `"mkdir -p /data/adb/modules && tar -xf /data/local/tmp/r_m.tar -C /data/adb && chmod -R 755 /data/adb/modules/*/*.sh 2>/dev/null; restorecon -RF /data/adb/modules && rm -f /data/local/tmp/r_m.tar`"") | Out-Null
     } elseif ($tp -like "fld:*") {
         $fld = $tp.Substring(4)
-        $tf = Join-Path $env:TEMP ("r_f_" + [guid]::NewGuid().ToString("N") + ".tar")
+        $tf = Join-Path ([System.IO.Path]::GetTempPath()) ("r_f_" + [guid]::NewGuid().ToString("N") + ".tar")
         Expand-TarZstToTar (Join-Path $bdir "_sdcard_$fld.tar.zst") $tf
         _Ub-Adb @("push",$tf,"/data/local/tmp/r_f.tar") | Out-Null
         Remove-Item $tf -Force -ErrorAction SilentlyContinue
