@@ -14,7 +14,7 @@ else
     t UrMultiDir; t UbExit
     for i in "${!dirs[@]}"; do printf "%3d) %s\n" "$((i+1))" "${dirs[$i]}"; done
     while true; do
-    read -rp "$(t UrPItem)" choice; read -ra _t <<< "$choice"; choice="${_t[*]}"
+        read -rp "$(tf UrPDir "${#dirs[@]}")" d_idx; read -ra _t <<< "$d_idx"; d_idx="${_t[*]}"
         [ "$d_idx" = "0" ] && { t UbBye; return 0; }
         [ -z "$d_idx" ] && { bdir="${dirs[-1]}"; break; }
         [[ "$d_idx" =~ ^[0-9]+$ ]] && [ "$d_idx" -ge 1 ] && [ "$d_idx" -le "${#dirs[@]}" ] && { bdir="${dirs[$((d_idx-1))]}"; break; }
