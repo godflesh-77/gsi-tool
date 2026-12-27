@@ -8,7 +8,7 @@ Versioning: [SemVer](https://semver.org/).
 
 _(nothing yet)_
 
-## — 2026-12-26
+## [1.2.0] — 2026-12-26
 
 - **Architectural refactor & cross-platform user backup/restore.** Monolithic scripts split into `lib/` modules; interactive app/settings/Wi-Fi/contacts/modules/sdcard backup and restore integrated on both platforms.
 

@@ -6,7 +6,7 @@
 logs/
 backups/
 backup_*/
-log.txt
+*.txt
 *log*
 
 # --- User-provided images (в корне репо рядом со скриптами) ---

@@ -25,14 +25,26 @@ adb_c() { [ -n "$SERIAL" ] && adb -s "$SERIAL" "$@" || adb "$@"; }
 fmt_dur() { printf "%dm %02ds" $(($1/60)) $(($1%60)); }
 fmt_sz() { numfmt --to=iec-i --suffix=B "$1" 2>/dev/null || echo "${1} B"; }
 
+bdir="backup_$(date +%Y-%m-%d_%H-%M)"
+mkdir -p "$bdir"
+
 stream_zst() {
     local out_file="$1"
     tee >(zstd -T0 -6 -o "$out_file") | wc -c >> "$bdir/.raw_bytes"
 }
 
+# wait for adb (up to 15 s)
+w=0
+while [ $w -lt 15 ]; do
+    st=$(adb_c get-state 2>/dev/null || true)
+    [ "$st" = "device" ] && break
+    sleep 1; w=$((w+1))
+done
+[ "$st" != "device" ] && { rmdir "$bdir" 2>/dev/null || true; t NoAdb; exit 1; }
+
 mapfile -t pkgs < <(adb_c shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://;/^$/d' | sort)
 total=${#pkgs[@]}
-[ "$total" -eq 0 ] && { t NoAdb; exit 1; }
+[ "$total" -eq 0 ] && { rmdir "$bdir" 2>/dev/null || true; t NoAdb; exit 1; }
 [[ "$(adb_c shell "su -c id" 2>/dev/null)" != *"uid=0"* ]] && { t NoRoot >&2; exit 1; }
 
 tf Head "$total"
@@ -45,7 +57,7 @@ t Found
 while true; do
     read -rp "$(t Prompt)" choice
     choice=$(echo "$choice" | xargs)
-    [ "$choice" = "0" ] && { t Bye; exit 0; }
+    [ "$choice" = "0" ] && { rmdir "$bdir" 2>/dev/null || true; t Bye; exit 0; }
     [ -z "$choice" ] && { t Bad; continue; }
 
     declare -A inc=() exc=()
@@ -90,8 +102,6 @@ extras=""; [ $do_s -eq 1 ] && extras+="S "; [ $do_w -eq 1 ] && extras+="W "; [ $
 tf Sel "${#sel_pkgs[@]}" "${extras:-none}"
 
 SECONDS=0; raw_bytes=0
-bdir="backup_$(date +%Y-%m-%d_%H-%M)"
-mkdir -p "$bdir"
 
 cur=0
 for pkg in "${sel_pkgs[@]}"; do

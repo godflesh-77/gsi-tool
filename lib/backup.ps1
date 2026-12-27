@@ -57,6 +57,22 @@ function Find-Compressor {
 $comp = Find-Compressor
 if (-not $comp) { Write-Host (T "NoZstd") -ForegroundColor Red; exit 1 }
 
+$st = ""
+for ($w = 0; $w -lt 15; $w++) {
+    $st = ((Invoke-AdbC @("get-state") 2>$null) -join "").Trim()
+    if ($st -eq "device") { break }
+    Start-Sleep -Seconds 1
+}
+if ($st -ne "device") { Write-Host (T "NoAdb"); exit 1 }
+
+$st = ""
+for ($w = 0; $w -lt 15; $w++) {
+    $st = ((Invoke-AdbC @("get-state") 2>$null) -join "").Trim()
+    if ($st -eq "device") { break }
+    Start-Sleep -Seconds 1
+}
+if ($st -ne "device") { Write-Host (T "NoAdb"); exit 1 }
+
 $pkgs = @(Invoke-AdbC @("shell","pm","list","packages","-3") 2>$null | ForEach-Object { ($_ -replace "`r","" -replace "^package:","").Trim() } | Where-Object { $_ } | Sort-Object)
 $total = $pkgs.Count
 if ($total -eq 0) { Write-Host (T "NoAdb"); exit 1 }
