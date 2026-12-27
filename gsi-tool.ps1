@@ -66,7 +66,7 @@ $Script:LOG             = $null
 # ==============================================================================
 # Load Modules & Initialize Log/Language
 # ==============================================================================
-foreach ($mod in @("i18n.ps1", "core.ps1", "images.ps1", "flash.ps1")) {
+foreach ($mod in @("i18n.ps1", "core.ps1", "images.ps1", "flash.ps1", "backup.ps1", "recover.ps1")) {
     $modPath = Join-Path $PSScriptRoot "lib/$mod"
     if (-not (Test-Path $modPath)) { Write-Host "FATAL: Missing module $modPath" -ForegroundColor Red; exit 1 }
     . $modPath
@@ -82,15 +82,6 @@ $Script:LOG = Join-Path $logDir ("gsi-tool_{0}.log" -f (Get-Date -Format "yyyyMM
 LogRaw "=== SESSION START $(Get-Date) ==="
 LogRaw "Version: $($Script:TOOL_VERSION) | Build: $($Script:BUILD) | Lang: $($Script:LANG) | Serial: $(if ($Serial) { $Serial } else { "(auto)" })"
 
-function Invoke-UserTool([string]$ScriptName) {
-    $toolPath = Join-Path $PSScriptRoot "lib/$ScriptName"
-    if (-not (Test-Path $toolPath)) { LogErr "Missing: $toolPath"; Say "Missing $toolPath" "Red"; return }
-    $toolArgs = @{ Lang = $Script:LANG }
-    if ($Serial) { $toolArgs["Serial"] = $Serial }
-    Log "=== START $ScriptName $Script:LANG ==="
-    & $toolPath @toolArgs
-    Log "=== END $ScriptName (rc=$LASTEXITCODE) ==="
-}
 
 function Show-DeviceInfo {
     Clear-Host; Say "==== $(T 'MenuCheckDev') ====" 'Cyan'
@@ -212,7 +203,7 @@ switch ($c) {
 '2' {
 while ($true) {
 $b = Show-BackupMenu; if ($b -eq '0') { break }
-switch ($b) { '1' { Invoke-UserTool 'backup.ps1' } '2' { Invoke-UserTool 'recover.ps1' } '3' { Backup-DataStream } '4' { Backup-CriticalPartitions } }
+switch ($b) { '1' { Invoke-UserBackup } '2' { Invoke-UserRecover } '3' { Backup-DataStream } '4' { Backup-CriticalPartitions } }
 Pause
 }
 }

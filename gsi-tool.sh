@@ -69,7 +69,7 @@ trap on_int INT
 # ==============================================================================
 # Load Modules (pass "$@" to i18n.sh for CLI flag parsing)
 # ==============================================================================
-for mod in i18n.sh core.sh images.sh flash.sh; do
+for mod in i18n.sh core.sh images.sh flash.sh backup.sh recover.sh; do
     if [ ! -f "$SCRIPT_DIR/lib/$mod" ]; then
         echo "FATAL: Missing module $SCRIPT_DIR/lib/$mod" >&2
         exit 1
@@ -77,18 +77,6 @@ for mod in i18n.sh core.sh images.sh flash.sh; do
     source "$SCRIPT_DIR/lib/$mod" "$@"
 done
 
-run_user_tool() {
-    local tool_script="$SCRIPT_DIR/lib/$1"
-    [ ! -f "$tool_script" ] && { log_err "Missing: $tool_script"; echo "Missing $tool_script" >&2; return 1; }
-    local args=(-Lang "$LANG_CODE")
-    [ -n "$SERIAL" ] && args+=(-Serial "$SERIAL")
-    log "=== START $1 ${args[*]} ==="
-    set -o pipefail
-    bash "$tool_script" "${args[@]}" 2>&1 | tee -a "$LOG"
-    local rc=$?
-    log "=== END $1 (rc=$rc) ==="
-    return $rc
-}
 show_device_info() {
     clear
     echo "==== $(t MenuCheckDev) ====" >&2
@@ -250,7 +238,7 @@ while true; do
         0) log "Exit from main menu"; trap - INT; stty sane 2>/dev/null || true; adb kill-server >/dev/null 2>&1 || true; exit 0 ;;
         1) show_device_info; pause ;;
         2) while true; do show_backup_menu; b="$MENU_CHOICE"; [ "$b" = "0" ] && break
-               case "$b" in 1) run_user_tool backup.sh ;; 2) run_user_tool recover.sh ;; 3) backup_data_stream ;; 4) backup_critical_partitions ;; esac; pause
+               case "$b" in 1) run_user_backup | tee -a "$LOG" ;; 2) run_user_recover | tee -a "$LOG" ;; 3) backup_data_stream ;; 4) backup_critical_partitions ;; esac; pause
            done ;;
         3) while true; do
                show_action_menu; a="$MENU_CHOICE"; [ "$a" = "0" ] && break
