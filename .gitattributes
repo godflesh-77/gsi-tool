@@ -1,0 +1,3 @@
+
+*.libsh linguist-language=Shell
+*.libps linguist-language=PowerShell
