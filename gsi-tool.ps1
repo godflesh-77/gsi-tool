@@ -66,6 +66,7 @@ $Script:LOG             = $null
 # ==============================================================================
 # Load Modules & Initialize Log/Language
 # ==============================================================================
+$Script:ROOT_DIR = $PSScriptRoot
 foreach ($mod in @("i18n.libps", "core.libps", "images.libps", "flash.libps", "backup.libps", "recover.libps")) {
     $modPath = Join-Path $PSScriptRoot "lib/$mod"
     if (-not (Test-Path $modPath)) { Write-Host "FATAL: Missing module $modPath" -ForegroundColor Red; exit 1 }
