@@ -66,10 +66,10 @@ $Script:LOG             = $null
 # ==============================================================================
 # Load Modules & Initialize Log/Language
 # ==============================================================================
-foreach ($mod in @("i18n.ps1", "core.ps1", "images.ps1", "flash.ps1", "backup.ps1", "recover.ps1")) {
+foreach ($mod in @("i18n.libps", "core.libps", "images.libps", "flash.libps", "backup.libps", "recover.libps")) {
     $modPath = Join-Path $PSScriptRoot "lib/$mod"
     if (-not (Test-Path $modPath)) { Write-Host "FATAL: Missing module $modPath" -ForegroundColor Red; exit 1 }
-    . $modPath
+    . ([scriptblock]::Create([System.IO.File]::ReadAllText($modPath)))
 }
 
 $Script:LANG = Resolve-Language

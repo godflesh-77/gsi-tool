@@ -126,7 +126,7 @@ function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     if ($comp.Type -eq "zstd") {
         $pCmp.StartInfo.Arguments = "-T0 -6 -f -o " + [char]34 + $OutFile + [char]34
     } else {
-        $pCmp.StartInfo.Arguments = "a -tzstd -mx=6 -si " + [char]34 + $OutFile + [char]34
+        $pCmp.StartInfo.Arguments = "a -txz -mx=6 -si " + [char]34 + $OutFile + [char]34
     }
     $pCmp.StartInfo.UseShellExecute = $false
     $pCmp.StartInfo.RedirectStandardInput = $true
@@ -143,6 +143,7 @@ function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     }
     $pCmp.StandardInput.BaseStream.Close()
     $pAdb.WaitForExit(); $pCmp.WaitForExit()
+    if ($pCmp.ExitCode -ne 0) { $err = $pCmp.StandardError.ReadToEnd(); LogErr "Compressor failed (rc=$($pCmp.ExitCode)): $err" }
     return $cnt
 }
 
@@ -152,11 +153,11 @@ foreach ($pkg in $selPkgs) {
     Log ((T "UbBkApp") -f @((Get-Date -Format "HH:mm:ss"), $cur, $selPkgs.Count, $pkg)); Write-Host ((T "UbBkApp") -f @((Get-Date -Format "HH:mm:ss"), $cur, $selPkgs.Count, $pkg))
     $pmOut = (_Ub-Adb @("shell","pm","path",$pkg) | Select-Object -First 1) -replace "`r","" -replace "^package:",""
     $apkDir = ($pmOut -replace "/[^/]+$","").Trim()
-    $rawBytes += Stream-TarZst "su -c 'tar -cf - -C `"$apkDir`" . --transform=`"s,^\.,apk,`" 2>/dev/null'" (Join-Path $bdir "$pkg.apk.tar.zst")
-    $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"$pkg/cache`" --exclude=`"$pkg/code_cache`" -C /data/data `"$pkg`" 2>/dev/null'" (Join-Path $bdir "$pkg.data.tar.zst")
+    $rawBytes += Stream-TarZst "su -c 'tar -cf - -C `"$apkDir`" . --transform=`"s,^\.,apk,`" 2>/dev/null'" (Join-Path $bdir "$pkg.apk.$arcExt")
+    $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"$pkg/cache`" --exclude=`"$pkg/code_cache`" -C /data/data `"$pkg`" 2>/dev/null'" (Join-Path $bdir "$pkg.data.$arcExt")
     $hasExt = ((_Ub-Adb @("shell","[ -d `"/sdcard/Android/data/$pkg`" ] && echo Y")) -join "") -replace "`r",""
     if ($hasExt.Trim() -eq "Y") {
-        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /sdcard/Android/data `"$pkg`" 2>/dev/null'" (Join-Path $bdir "$pkg.extdata.tar.zst")
+        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /sdcard/Android/data `"$pkg`" 2>/dev/null'" (Join-Path $bdir "$pkg.extdata.$arcExt")
     }
 }
 
@@ -200,13 +201,13 @@ if ($doM) {
     _Ub-Out ((T "UbBkMod") -f @((Get-Date -Format "HH:mm:ss")))
     $hasMod = ((_Ub-Adb @("shell","su -c '[ -d /data/adb/modules ] && echo Y'")) -join "") -replace "`r",""
     if ($hasMod.Trim() -eq "Y") {
-        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /data/adb modules 2>/dev/null'" (Join-Path $bdir "_adb_modules.tar.zst")
+        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C /data/adb modules 2>/dev/null'" (Join-Path $bdir "_adb_modules.$arcExt")
     }
 }
 
 foreach ($fld in $selFolders) {
     Write-Host ((T "UbBkFld") -f @((Get-Date -Format "HH:mm:ss"), $fld))
-    $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"*/.thumbnails`" -C /sdcard `"$fld`" 2>/dev/null'" (Join-Path $bdir "_sdcard_${fld}.tar.zst")
+    $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"*/.thumbnails`" -C /sdcard `"$fld`" 2>/dev/null'" (Join-Path $bdir "_sdcard_${fld}.$arcExt")
 }
 
 $sw.Stop()

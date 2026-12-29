@@ -69,7 +69,7 @@ trap on_int INT
 # ==============================================================================
 # Load Modules (pass "$@" to i18n.sh for CLI flag parsing)
 # ==============================================================================
-for mod in i18n.sh core.sh images.sh flash.sh backup.sh recover.sh; do
+for mod in i18n.libsh core.libsh images.libsh flash.libsh backup.libsh recover.libsh; do
     if [ ! -f "$SCRIPT_DIR/lib/$mod" ]; then
         echo "FATAL: Missing module $SCRIPT_DIR/lib/$mod" >&2
         exit 1
