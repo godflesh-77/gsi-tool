@@ -2,10 +2,6 @@
 # lib/backup.sh — Interactive User Data & Apps Backup Module
 # ==============================================================================
 
-_ub_adb() { [ -n "$SERIAL" ] && adb -s "$SERIAL" "$@" || adb "$@"; }
-_ub_dur() { printf "%dm %02ds" $(($1/60)) $(($1%60)); }
-_ub_sz()  { numfmt --to=iec-i --suffix=B "$1" 2>/dev/null || echo "${1} B"; }
-
 run_user_backup() {
     log "=== START run_user_backup ==="
     wait_for_adb || { t UbNoAdb; return 1; }

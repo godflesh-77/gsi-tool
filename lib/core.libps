@@ -428,3 +428,9 @@ function Get-SysPart([string]$slot) {
     if ($Script:IS_AB) { return "system_$slot" } else { return 'system' }
 }
 
+
+function _Ub-Adb([string[]]$a) { if ($Script:Serial) { & $Script:ADB_PATH -s $Script:Serial @a } else { & $Script:ADB_PATH @a } }
+function _Ub-Dur([int]$s) { "{0}m {1:D2}s" -f [math]::Floor($s/60), ($s%60) }
+function _Ub-Sz([long]$b) { if ($b -ge 1GB) { "{0:N2} GiB" -f ($b/1GB) } elseif ($b -ge 1MB) { "{0:N2} MiB" -f ($b/1MB) } elseif ($b -ge 1KB) { "{0:N2} KiB" -f ($b/1KB) } else { "$b B" } }
+function _Ub-Out([string]$m, [string]$ForegroundColor = "") { if ($ForegroundColor) { Write-Host $m -ForegroundColor $ForegroundColor } else { Write-Host $m }; LogRaw "$m" }
+function _Ub-Read([string]$p) { [Console]::Write($p); $ans = (Read-Host).Trim(); LogRaw "[INPUT] $p -> $ans"; return $ans }
