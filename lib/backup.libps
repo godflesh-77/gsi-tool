@@ -21,7 +21,7 @@ function Find-Compressor {
 }
 
 $comp = Find-Compressor
-if (-not $comp) { _Ub-Out (T "UbNoZstd") -ForegroundColor Red; return }
+if (-not $comp) { _Ub-Out (T "UbNoZstd"); return }
 
 $st = ""
 for ($w = 0; $w -lt 15; $w++) {
