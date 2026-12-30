@@ -11,8 +11,10 @@ function Invoke-UserRecover {
 # ==============================================================================
     if (-not (Wait-Adb)) { Say (T "UbNoAdb") "Yellow"; return }
 function Find-Decompressor {
+    $localZstd = Join-Path $Script:ROOT_DIR "zstd.exe"
+    if (Test-Path -LiteralPath $localZstd) { return @{ Type="zstd"; Path=$localZstd } }
     foreach ($cmd in @("zstd.exe","zstd")) { $z = Get-Command $cmd -ErrorAction SilentlyContinue; if ($z) { return @{ Type="zstd"; Path=$z.Source } } }
-    foreach ($p in @("$Script:ROOT_DIR\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
+    foreach ($p in @("$Script:ROOT_DIR\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
     foreach ($cmd in @("7z.exe","7z")) { $sz = Get-Command $cmd -ErrorAction SilentlyContinue; if ($sz) { return @{ Type="7z"; Path=$sz.Source } } }
     return $null
 }
@@ -20,7 +22,7 @@ function Find-Decompressor {
 $decomp = Find-Decompressor
 if (-not $decomp) { _Ub-Out (T "UbNoZstd") -ForegroundColor Red; return }
 
-$dirs = @(Get-ChildItem -Directory -Filter "backup_*" | Sort-Object Name | Select-Object -ExpandProperty Name)
+$dirs = @(Get-ChildItem -LiteralPath $Script:ROOT_DIR -Directory -Filter "backup_*" | Sort-Object Name | Select-Object -ExpandProperty FullName)
 if ($dirs.Count -eq 0) { _Ub-Out (T "UrNoDirs"); return }
 if ($dirs.Count -eq 1) {
     $bdir = $dirs[0]; _Ub-Out ((T "UrSelDir") -f @($bdir))
@@ -93,17 +95,37 @@ if (((_Ub-Adb @("shell","su -c id") 2>$null) -join "") -notmatch "uid=0") { _Ub-
 function Expand-TarZstToTar([string]$ZstFile, [string]$TarFile) {
     if ($decomp.Type -eq "zstd") {
         & $decomp.Path -dc -f $ZstFile -o $TarFile | Out-Null
+        $ok = ($LASTEXITCODE -eq 0)
     } else {
         $p = New-Object System.Diagnostics.Process
         $p.StartInfo.FileName = $decomp.Path
-        $p.StartInfo.Arguments = "x -so `"$ZstFile`""
+        $p.StartInfo.Arguments = "x -so " + (Format-CmdArg $ZstFile)
         $p.StartInfo.UseShellExecute = $false
         $p.StartInfo.RedirectStandardOutput = $true
+        $p.StartInfo.RedirectStandardError = $true
         $null = $p.Start()
+        $errTask = $p.StandardError.ReadToEndAsync()
         $fs = [System.IO.File]::Create($TarFile)
         $p.StandardOutput.BaseStream.CopyTo($fs)
         $fs.Close(); $p.WaitForExit()
+        try { [void]$errTask.Wait(2000) } catch { }
+        $ok = ($p.ExitCode -eq 0)
+        if (-not $ok) { LogErr "7z decompress failed (rc=$($p.ExitCode)): $(try { $errTask.Result } catch { '' })" }
     }
+    if (-not $ok -or -not (Test-Path -LiteralPath $TarFile) -or ((Get-Item -LiteralPath $TarFile).Length -eq 0)) {
+        LogErr "Failed to decompress archive: $ZstFile"
+        Remove-Item -LiteralPath $TarFile -Force -ErrorAction SilentlyContinue
+        return $false
+    }
+    return $true
+}
+
+function Test-AdbOk([string]$What) {
+    if ($LASTEXITCODE -ne 0) {
+        LogErr "$What failed (adb rc=$LASTEXITCODE)"
+        return $false
+    }
+    return $true
 }
 
 
@@ -119,15 +141,20 @@ foreach ($idx in $selIdx) {
         $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gsi_rec_" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
         $tmpTar = "$tmpDir.tar"
-        Expand-TarZstToTar (Find-Arc $bdir "$name.apk") $tmpTar
+        if (-not (Expand-TarZstToTar (Find-Arc $bdir "$name.apk") $tmpTar)) {
+            Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            continue
+        }
         & tar -xf $tmpTar -C $tmpDir 2>$null
         Remove-Item $tmpTar -Force -ErrorAction SilentlyContinue
         $apks = @(Get-ChildItem -Path $tmpDir -Recurse -Filter "*.apk" | Select-Object -ExpandProperty FullName)
         if ($apks.Count -gt 0) {
             _Ub-Adb (@("install-multiple","-g") + $apks) | Out-Null
-            $perms = (_Ub-Adb @("shell","dumpsys","package",$name) 2>$null) -join "`n"
-            foreach ($op in @("MANAGE_EXTERNAL_STORAGE","SYSTEM_ALERT_WINDOW","WRITE_SETTINGS","REQUEST_INSTALL_PACKAGES")) {
-                if ($perms -match $op) { _Ub-Adb @("shell","su -c `"appops set $name $op allow`"") | Out-Null }
+            if (Test-AdbOk "APK install for $name") {
+                $perms = (_Ub-Adb @("shell","dumpsys","package",$name) 2>$null) -join "`n"
+                foreach ($op in @("MANAGE_EXTERNAL_STORAGE","SYSTEM_ALERT_WINDOW","WRITE_SETTINGS","REQUEST_INSTALL_PACKAGES")) {
+                    if ($perms -match $op) { _Ub-Adb @("shell","su -c `"appops set $name $op allow`"") | Out-Null }
+                }
             }
         }
         Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -138,18 +165,28 @@ foreach ($idx in $selIdx) {
             if (-not $uid) { $uid = ((_Ub-Adb @("shell","su -c `"stat -c %u /data/data/$name`"") 2>$null) -join "").Trim() }
             if ($uid -match "^\d+$") {
                 $tt = Join-Path ([System.IO.Path]::GetTempPath()) ("r_d_" + [guid]::NewGuid().ToString("N") + ".tar")
-                Expand-TarZstToTar (Find-Arc $bdir "$name.data") $tt
-                _Ub-Adb @("push",$tt,"/data/local/tmp/r_d.tar") | Out-Null
-                Remove-Item $tt -Force -ErrorAction SilentlyContinue
-                _Ub-Adb @("shell","su -c `"rm -rf /data/data/$name/* && tar -xf /data/local/tmp/r_d.tar -C /data/data && chown -R ${uid}:${uid} /data/data/$name && restorecon -RF /data/data/$name && rm -f /data/local/tmp/r_d.tar`"") | Out-Null
+                if (Expand-TarZstToTar (Find-Arc $bdir "$name.data") $tt) {
+                    _Ub-Adb @("push",$tt,"/data/local/tmp/r_d.tar") | Out-Null
+                    $pushed = Test-AdbOk "adb push data tar for $name"
+                    Remove-Item $tt -Force -ErrorAction SilentlyContinue
+                    if ($pushed) {
+                        _Ub-Adb @("shell","su -c `"rm -rf /data/data/$name/* && tar -xf /data/local/tmp/r_d.tar -C /data/data && chown -R ${uid}:${uid} /data/data/$name && restorecon -RF /data/data/$name && rm -f /data/local/tmp/r_d.tar`"") | Out-Null
+                        [void](Test-AdbOk "restore /data/data/$name")
+                    }
+                }
             }
         }
         if (Find-Arc $bdir "$name.extdata") {
             $te = Join-Path ([System.IO.Path]::GetTempPath()) ("r_e_" + [guid]::NewGuid().ToString("N") + ".tar")
-            Expand-TarZstToTar (Find-Arc $bdir "$name.extdata") $te
-            _Ub-Adb @("push",$te,"/data/local/tmp/r_e.tar") | Out-Null
-            Remove-Item $te -Force -ErrorAction SilentlyContinue
-            _Ub-Adb @("shell","su -c `"rm -rf /sdcard/Android/data/$name && tar -xf /data/local/tmp/r_e.tar -C /sdcard/Android/data && rm -f /data/local/tmp/r_e.tar`"") | Out-Null
+            if (Expand-TarZstToTar (Find-Arc $bdir "$name.extdata") $te) {
+                _Ub-Adb @("push",$te,"/data/local/tmp/r_e.tar") | Out-Null
+                $pushed = Test-AdbOk "adb push extdata tar for $name"
+                Remove-Item $te -Force -ErrorAction SilentlyContinue
+                if ($pushed) {
+                    _Ub-Adb @("shell","su -c `"rm -rf /sdcard/Android/data/$name && tar -xf /data/local/tmp/r_e.tar -C /sdcard/Android/data && rm -f /data/local/tmp/r_e.tar`"") | Out-Null
+                    [void](Test-AdbOk "restore /sdcard/Android/data/$name")
+                }
+            }
         }
     }
     elseif ($tp -eq "set") {
@@ -157,12 +194,16 @@ foreach ($idx in $selIdx) {
             if ($line -match "^([^:]+):([^=]+)=(.*)$") {
                 $ns = $Matches[1]; $k = $Matches[2]; $v = $Matches[3]
                 if ($k -match "^(android_id|bluetooth_address|device_name|boot_count)$") { continue }
-                _Ub-Adb @("shell","settings put $ns `"$k`" `"$v`"") 2>$null | Out-Null
+                $escV = $v -replace '([\\"$`])', '\$1'
+                _Ub-Adb @("shell","settings put $ns `"$k`" `"$escV`"") 2>$null | Out-Null
             }
         }
     } elseif ($tp -eq "wifi") {
         _Ub-Adb @("push",(Join-Path $bdir "_wifi_store.xml"),"/data/local/tmp/w.xml") | Out-Null
-        _Ub-Adb @("shell","su -c `"cmd wifi set-wifi-enabled disabled; D=/data/misc/apexdata/com.android.wifi; [ ! -d `$D ] && D=/data/misc/wifi; cp /data/local/tmp/w.xml `$D/WifiConfigStore.xml && chown system:system `$D/WifiConfigStore.xml && chmod 600 `$D/WifiConfigStore.xml && restorecon `$D/WifiConfigStore.xml && rm -f /data/local/tmp/w.xml; cmd wifi set-wifi-enabled enabled`"") | Out-Null
+        if (Test-AdbOk "adb push Wi-Fi store") {
+            _Ub-Adb @("shell","su -c `"cmd wifi set-wifi-enabled disabled; D=/data/misc/apexdata/com.android.wifi; [ ! -d `$D ] && D=/data/misc/wifi; cp /data/local/tmp/w.xml `$D/WifiConfigStore.xml && chown system:system `$D/WifiConfigStore.xml && chmod 600 `$D/WifiConfigStore.xml && restorecon `$D/WifiConfigStore.xml && rm -f /data/local/tmp/w.xml; cmd wifi set-wifi-enabled enabled`"") | Out-Null
+            [void](Test-AdbOk "restore Wi-Fi store")
+        }
     } elseif ($tp -eq "call") {
         function Insert-RawRows([string]$Uri, [string]$Fn, [hashtable]$Fields) {
             if (-not (Test-Path $Fn)) { return }
@@ -214,17 +255,27 @@ foreach ($idx in $selIdx) {
         Insert-RawRows "content://sms" (Join-Path $bdir "_sms.raw") @{address="s";date="l";type="i";body="s";read="i"}
     } elseif ($tp -eq "mod") {
         $tm = Join-Path ([System.IO.Path]::GetTempPath()) ("r_m_" + [guid]::NewGuid().ToString("N") + ".tar")
-        Expand-TarZstToTar (Find-Arc $bdir "_adb_modules") $tm
-        _Ub-Adb @("push",$tm,"/data/local/tmp/r_m.tar") | Out-Null
-        Remove-Item $tm -Force -ErrorAction SilentlyContinue
-        _Ub-Adb @("shell","su -c `"mkdir -p /data/adb/modules && tar -xf /data/local/tmp/r_m.tar -C /data/adb && chmod -R 755 /data/adb/modules/*/*.sh 2>/dev/null; restorecon -RF /data/adb/modules && rm -f /data/local/tmp/r_m.tar`"") | Out-Null
+        if (Expand-TarZstToTar (Find-Arc $bdir "_adb_modules") $tm) {
+            _Ub-Adb @("push",$tm,"/data/local/tmp/r_m.tar") | Out-Null
+            $pushed = Test-AdbOk "adb push modules tar"
+            Remove-Item $tm -Force -ErrorAction SilentlyContinue
+            if ($pushed) {
+                _Ub-Adb @("shell","su -c `"mkdir -p /data/adb/modules && tar -xf /data/local/tmp/r_m.tar -C /data/adb && chmod -R 755 /data/adb/modules/*/*.sh 2>/dev/null; restorecon -RF /data/adb/modules && rm -f /data/local/tmp/r_m.tar`"") | Out-Null
+                [void](Test-AdbOk "restore /data/adb/modules")
+            }
+        }
     } elseif ($tp -like "fld:*") {
         $fld = $tp.Substring(4)
         $tf = Join-Path ([System.IO.Path]::GetTempPath()) ("r_f_" + [guid]::NewGuid().ToString("N") + ".tar")
-        Expand-TarZstToTar (Find-Arc $bdir "_sdcard_$fld") $tf
-        _Ub-Adb @("push",$tf,"/data/local/tmp/r_f.tar") | Out-Null
-        Remove-Item $tf -Force -ErrorAction SilentlyContinue
-        _Ub-Adb @("shell","su -c `"tar -xf /data/local/tmp/r_f.tar -C /sdcard && rm -f /data/local/tmp/r_f.tar`"") | Out-Null
+        if (Expand-TarZstToTar (Find-Arc $bdir "_sdcard_$fld") $tf) {
+            _Ub-Adb @("push",$tf,"/data/local/tmp/r_f.tar") | Out-Null
+            $pushed = Test-AdbOk "adb push /sdcard/$fld tar"
+            Remove-Item $tf -Force -ErrorAction SilentlyContinue
+            if ($pushed) {
+                _Ub-Adb @("shell","su -c `"tar -xf /data/local/tmp/r_f.tar -C /sdcard && rm -f /data/local/tmp/r_f.tar`"") | Out-Null
+                [void](Test-AdbOk "restore /sdcard/$fld")
+            }
+        }
     }
 }
 

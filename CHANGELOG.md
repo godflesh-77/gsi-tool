@@ -6,13 +6,9 @@ Versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-### Changed
-- **Uniform section headers across all 7 module pairs.** Added mirrored section dividers across `gsi-tool.sh` / `gsi-tool.ps1` and all `lib/*.libsh` / `lib/*.libps` modules.
+_(nothing yet)_
 
-### Fixed
-- **PowerShell module root resolution & parser fixes.** Replaced empty `$PSScriptRoot` with `$Script:ROOT_DIR` inside dynamically loaded `.libps` modules, restored corrupted `mimetype` regex in `lib/recover.libps`, and fixed `tr -d '\r'` newline escaping in `gsi-tool.sh`.
-
-## [1.2.0] — 2026-12-26
+## [1.2.0] — 2026-12-30
 
 - **Architectural refactor & cross-platform user backup/restore.** Monolithic scripts split into `lib/` modules; interactive app/settings/Wi-Fi/contacts/modules/sdcard backup and restore integrated on both platforms.
 
@@ -20,6 +16,17 @@ Versioning: [SemVer](https://semver.org/).
 - **User Backup & Restore (Backup Menu 1 & 2, both platforms).** New `lib/backup.libsh` + `lib/recover.libsh` (Linux) and `lib/backup.libps` + `lib/recover.libps` (Windows) modules supporting selective ranges (`all -5 -10-12`), user apps (APK + `/data/data` + `/sdcard/Android/data` + AppOps permissions), system settings, Wi-Fi networks, Contacts/CallLog/SMS, `/data/adb/modules`, and `/sdcard` folders in unified `.tar.zst` format.
 - **Modular `lib/` architecture.** Split `gsi-tool.sh` and `gsi-tool.ps1` into focused modules (`i18n.libsh`/`.libps`, `core.libsh`/`.libps`, `images.libsh`/`.libps`, `flash.libsh`/`.libps`, `backup.libsh`/`.libps`, `recover.libsh`/`.libps`) and updated `arc.sh` / `arc.cmd` release packagers to bundle `lib/`.
 
+
+### Changed
+- **Uniform section headers across all 7 module pairs.** Added mirrored section dividers across `gsi-tool.sh` / `gsi-tool.ps1` and all `lib/*.libsh` / `lib/*.libps` modules.
+
+### Fixed
+- **PowerShell module root resolution & parser fixes.** Replaced empty `$PSScriptRoot` with `$Script:ROOT_DIR` inside dynamically loaded `.libps` modules, restored corrupted `mimetype` regex in `lib/recover.libps`, and fixed `tr -d '\r'` newline escaping in `gsi-tool.sh`.
+- **PowerShell ADB/Fastboot wrappers.** `Invoke-Fb` / `Invoke-Adb` now use `PositionalBinding=$false` so command verbs bind to `$CommandArgs` instead of `[int]$TimeoutSec`; `Format-Args` / `Format-CmdArg` escape embedded quotes.
+- **PowerShell flash orchestration.** Pass `$SystemImg` to `Invoke-FreeSuperSpace`, add the missing `flash` verb in `Do-Flash`, call `Confirm-Vbmeta` so `vbmeta.img` is actually flashed, fix `-StrictVersions` propagation, accept `sideload` state during sideload wait, and reset per-image SHA256 confirmation state.
+- **PowerShell CLI, UAC & launcher.** Localized `-Help` text with full build ID via new `HelpText` key, quoted UAC relaunch path and matching `pwsh.exe`/`powershell.exe`, 7-Zip/zstd version checks with hard-fail, local `7z.exe`/`zstd.exe` lookup, `$Script:ROOT_DIR`-based backup folders, exit-code and stderr handling in `Stream-TarZst` / restore, and `gsi-tool.cmd` exit-code propagation from Windows Terminal.
+- **Linux backup/restore reliability.** `stream_zst` now detects compressor failures via a FIFO and `wait`, `zstd -dc` / `adb push` failures abort destructive restores, and system settings values are shell-escaped before `settings put`.
+- **Earlier fixes for backup, ranges, CLI & partition sizing.** Settings backup includes section `S`, range tokens no longer glob-expand, `_ub_adb` respects `-Serial`, `tar --transform` fallback, `IS_AB_DEVICE` update in `flash_gki_cores`, case-insensitive CLI flags with `-Lang` validation, and `zstd`/`python3` presence checks.
 ## [1.1.6] — 2026-11-01
 
 - **Hotfix.** Devices reporting `fastbootd` in `fastboot devices` were never

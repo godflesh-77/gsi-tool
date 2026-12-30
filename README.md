@@ -39,7 +39,7 @@ Cross-platform utility for flashing Generic System Images (GSI), managing slots,
 - **GKI kernel flashing** (`boot` + `vendor_boot`) into the active slot
 - **Emergency restore** — dual-write kernels into both slots + `set_active a`
 - **Recovery ZIP sideload** — flashes `.zip` recovery packages (e.g., preparation scripts, Magisk) via `adb sideload`
-- **User data & apps backup / restore (Main Menu 2 -> 1 & 2)** — interactive backup and migration of user apps (APK + `/data/data` + `/sdcard/Android/data` + auto-AppOps), system settings, Wi-Fi networks, Contacts/CallLog/SMS, root modules (`/data/adb/modules`), and `/sdcard` folders into cross-platform `.tar.zst` archives (requires root)
+- **User data & apps backup / restore (Main Menu 2 -> 1 & 2)** — interactive backup and migration of user apps (APK + `/data/data` + `/sdcard/Android/data` + auto-AppOps), system settings, Wi-Fi networks, Contacts/CallLog/SMS, root modules (`/data/adb/modules`), and `/sdcard` folders into cross-platform `.tar.zst` archives (`.tar.xz` when using the 7-Zip fallback on Windows) (requires root)
 - **Modular architecture (`lib/`)** — shared modules (`i18n`, `core`, `images`, `flash`, `backup`, `recover`) for both Linux and Windows
 - **Full logging** of every operation into `logs/`
 - **Ctrl+C protection** in critical sections (Linux)

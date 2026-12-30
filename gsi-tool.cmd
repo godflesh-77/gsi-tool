@@ -18,10 +18,12 @@ rem Prefer Windows Terminal (better resize, tabs, Unicode) if available.
 where wt.exe >nul 2>&1
 if not errorlevel 1 (
     wt.exe --size 120,40 %PS_EXE% -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*
-    exit /b 0
+    goto :check_rc
 )
 
 %PS_EXE% -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*
+
+:check_rc
 set "RC=%ERRORLEVEL%"
 if %RC% neq 0 (
     echo.

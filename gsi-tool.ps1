@@ -26,12 +26,15 @@ $ErrorActionPreference = 'Continue'
 # the same arguments. The original process exits immediately; work is done
 # by the elevated instance. Runs before any UI/log setup.
 if ($Admin -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Admin')
+    $elevateExe = 'powershell.exe'
+    if ($PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.PSVersion.Major -ge 7) { $elevateExe = 'pwsh.exe' }
+    $qPath = '"' + ($PSCommandPath -replace '"', '\"') + '"'
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $qPath, '-Admin')
     if ($Lang)           { $argList += @('-Lang', $Lang) }
-    if ($Serial)         { $argList += @('-Serial', $Serial) }
+    if ($Serial)         { $argList += @('-Serial', ('"' + ($Serial -replace '"', '\"') + '"')) }
     if ($StrictVersions) { $argList += '-StrictVersions' }
     try {
-        Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs
+        Start-Process -FilePath $elevateExe -ArgumentList $argList -Verb RunAs
     } catch {
         Write-Host "UAC elevation failed: $_" -ForegroundColor Red
         exit 1
@@ -70,6 +73,7 @@ $Script:LOG             = $null
 # Load Modules & Initialize Log/Language
 # ==============================================================================
 $Script:ROOT_DIR = $PSScriptRoot
+$Script:STRICT_VERSIONS = [bool]$StrictVersions
 foreach ($mod in @("i18n.libps", "core.libps", "images.libps", "flash.libps", "backup.libps", "recover.libps")) {
     $modPath = Join-Path $PSScriptRoot "lib/$mod"
     if (-not (Test-Path $modPath)) { Write-Host "FATAL: Missing module $modPath" -ForegroundColor Red; exit 1 }
@@ -78,7 +82,7 @@ foreach ($mod in @("i18n.libps", "core.libps", "images.libps", "flash.libps", "b
 
 $Script:LANG = Resolve-Language
 if ($Version) { Write-Host "gsi-tool $($Script:FULL_VERSION) (PowerShell)"; exit 0 }
-if ($Help) { Write-Host (T "HelpText"); exit 0 }
+if ($Help) { Write-Host ((T 'HelpText') -f $Script:FULL_VERSION, $Script:BUILD); exit 0 }
 
 
 # ==============================================================================
@@ -171,7 +175,7 @@ function Do-Flash([string]$Mode) {
     $img = Resolve-SystemImage $img; if (-not $img) { LogErr "Resolve failed"; return }
     if ($Mode -eq 'dirty') {
         if (-not (Test-BootloaderUnlocked)) { return }
-        if (Invoke-FbFlash (Get-SysPart $Script:CURRENT_SLOT) $img) { [void](Invoke-Fb 'reboot'); Say (T 'FlashOk') 'Green'; Pause; exit 0 }
+        if (Invoke-FbFlash 'flash' (Get-SysPart $Script:CURRENT_SLOT) $img) { [void](Invoke-Fb 'reboot'); Say (T 'FlashOk') 'Green'; Pause; exit 0 }
         return
     }
     $targetSlot = $Script:CURRENT_SLOT
@@ -184,10 +188,10 @@ function Do-Flash([string]$Mode) {
         }
     }
     if (-not (Invoke-VerifyImageSha $img)) { return }
-    if (-not (Invoke-VbmetaFlash)) { return }
-    if (-not (Invoke-FreeSuperSpace $targetSlot)) { return }
+    if (-not (Confirm-Vbmeta)) { return }
+    if (-not (Invoke-FreeSuperSpace $targetSlot $img)) { return }
     if ($Mode -eq 'reset') { [void](Invoke-Fb '-w') }
-    if (-not (Invoke-FbFlash (Get-SysPart $targetSlot) $img)) { return }
+    if (-not (Invoke-FbFlash 'flash' (Get-SysPart $targetSlot) $img)) { return }
     if (-not $Script:IS_AB -and $Mode -ne 'reset') { [void](Invoke-Fb 'erase' 'cache') }
     if ($Mode -eq 'slot' -and $Script:IS_AB) {
         if (-not (Invoke-Fb 'set_active' $targetSlot)) { Say (T 'SetActiveFail') 'Red'; Pause; return }
@@ -241,8 +245,10 @@ else { Say (T 'SetActiveFail') 'Red' }
 Pause
 }
 }
+Pause
 }
 }
+
 '4' {
 while ($true) {
 $s = Show-ServiceMenu; if ($s -eq '0') { break }

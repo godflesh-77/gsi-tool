@@ -16,7 +16,22 @@ run_user_backup() {
     wait_for_adb || { t UbNoAdb; return 1; }
     local bdir="backup_$(date +%Y-%m-%d_%H-%M)"
     mkdir -p "$bdir"
-    stream_zst() { tee >(zstd -T0 -6 -o "$1") | wc -c >> "$bdir/.raw_bytes"; }
+    stream_zst() {
+        local out="$1" fifo="$bdir/.zst_fifo.$$" tee_rc cmp_rc
+        rm -f "$fifo"; mkfifo "$fifo" || { log_err "mkfifo failed"; return 1; }
+        zstd -T0 -6 -o "$out" < "$fifo" &
+        local cmp_pid=$!
+        tee "$fifo" | wc -c >> "$bdir/.raw_bytes"
+        tee_rc=${PIPESTATUS[0]}
+        wait "$cmp_pid"; cmp_rc=$?
+        rm -f "$fifo"
+        if [ "$tee_rc" -ne 0 ] || [ "$cmp_rc" -ne 0 ] || [ ! -s "$out" ]; then
+            log_err "zstd compression failed (tee=$tee_rc zstd=$cmp_rc): $out"
+            rm -f "$out"
+            return 1
+        fi
+        return 0
+    }
 
     local pkgs total i choice tok a b n idx pkg pm_out apk_dir has_ext has_mod fld
     local do_s do_w do_c do_m do_f ok extras raw_bytes comp_bytes saved_bytes cur

@@ -9,8 +9,10 @@ function Invoke-UserBackup {
 # 1. Preflight Checks (Compressor, ADB & Root)
 # ==============================================================================
 function Find-Compressor {
+    $localZstd = Join-Path $Script:ROOT_DIR "zstd.exe"
+    if (Test-Path -LiteralPath $localZstd) { return @{ Type="zstd"; Path=$localZstd } }
     foreach ($cmd in @("zstd.exe","zstd")) { $z = Get-Command $cmd -ErrorAction SilentlyContinue; if ($z) { return @{ Type="zstd"; Path=$z.Source } } }
-    foreach ($p in @("$Script:ROOT_DIR\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
+    foreach ($p in @("$Script:ROOT_DIR\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
     foreach ($cmd in @("7z.exe","7z")) { $sz = Get-Command $cmd -ErrorAction SilentlyContinue; if ($sz) { return @{ Type="7z"; Path=$sz.Source } } }
     return $null
 }
@@ -101,7 +103,7 @@ Log ((T "UbSel") -f @($selPkgs.Count, ($(if ($extras.Count) { $extras -join " " 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 [long]$rawBytes = 0
 $arcExt = if ($comp.Type -eq "zstd") { "tar.zst" } else { "tar.xz" }
-$bdir = "backup_{0}" -f (Get-Date -Format "yyyy-MM-dd_HH-mm")
+$bdir = Join-Path $Script:ROOT_DIR ("backup_{0}" -f (Get-Date -Format "yyyy-MM-dd_HH-mm"))
 New-Item -ItemType Directory -Path $bdir -Force | Out-Null
 
 
@@ -110,9 +112,11 @@ New-Item -ItemType Directory -Path $bdir -Force | Out-Null
 # ==============================================================================
 function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     $pAdb = New-Object System.Diagnostics.Process
-    $pAdb.StartInfo.FileName = "adb"
-    if ($Serial) { $pAdb.StartInfo.Arguments = "-s " + [char]34 + $Serial + [char]34 + " exec-out " + [char]34 + $RemoteCmd + [char]34 }
-    else { $pAdb.StartInfo.Arguments = "exec-out " + [char]34 + $RemoteCmd + [char]34 }
+    $pAdb.StartInfo.FileName = $Script:ADB_PATH
+    $adLine = @()
+    if ($Script:Serial) { $adLine += @('-s', (Format-CmdArg $Script:Serial)) }
+    $adLine += @('exec-out', (Format-CmdArg $RemoteCmd))
+    $pAdb.StartInfo.Arguments = $adLine -join ' '
     $pAdb.StartInfo.UseShellExecute = $false
     $pAdb.StartInfo.RedirectStandardOutput = $true
     $pAdb.StartInfo.RedirectStandardError = $true
@@ -120,9 +124,9 @@ function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     $pCmp = New-Object System.Diagnostics.Process
     $pCmp.StartInfo.FileName = $comp.Path
     if ($comp.Type -eq "zstd") {
-        $pCmp.StartInfo.Arguments = "-T0 -6 -f -o " + [char]34 + $OutFile + [char]34
+        $pCmp.StartInfo.Arguments = "-T0 -6 -f -o " + (Format-CmdArg $OutFile)
     } else {
-        $pCmp.StartInfo.Arguments = "a -txz -mx=6 -si " + [char]34 + $OutFile + [char]34
+        $pCmp.StartInfo.Arguments = "a -txz -mx=6 -si " + (Format-CmdArg $OutFile)
     }
     $pCmp.StartInfo.UseShellExecute = $false
     $pCmp.StartInfo.RedirectStandardInput = $true
@@ -131,6 +135,9 @@ function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
 
     $null = $pAdb.Start()
     $null = $pCmp.Start()
+    $adbErr = $pAdb.StandardError.ReadToEndAsync()
+    $cmpOut = $pCmp.StandardOutput.ReadToEndAsync()
+    $cmpErr = $pCmp.StandardError.ReadToEndAsync()
     $buf = New-Object byte[] 65536
     [long]$cnt = 0
     while (($n = $pAdb.StandardOutput.BaseStream.Read($buf, 0, $buf.Length)) -gt 0) {
@@ -139,7 +146,16 @@ function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     }
     $pCmp.StandardInput.BaseStream.Close()
     $pAdb.WaitForExit(); $pCmp.WaitForExit()
-    if ($pCmp.ExitCode -ne 0) { $err = $pCmp.StandardError.ReadToEnd(); LogErr "Compressor failed (rc=$($pCmp.ExitCode)): $err" }
+    try { [void]$adbErr.Wait(2000) } catch { }
+    try { [void]$cmpOut.Wait(2000) } catch { }
+    try { [void]$cmpErr.Wait(2000) } catch { }
+    $failed = $false
+    if ($pAdb.ExitCode -ne 0) { LogErr "adb exec-out failed (rc=$($pAdb.ExitCode)): $(try { $adbErr.Result } catch { '' })" ; $failed = $true }
+    if ($pCmp.ExitCode -ne 0) { LogErr "Compressor failed (rc=$($pCmp.ExitCode)): $(try { $cmpErr.Result } catch { '' })" ; $failed = $true }
+    if ($failed -or -not (Test-Path -LiteralPath $OutFile) -or ((Get-Item -LiteralPath $OutFile).Length -eq 0)) {
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        return 0
+    }
     return $cnt
 }
 

@@ -223,7 +223,7 @@ function Resolve-SystemImage([string]$Path) {
 # passes and the user confirms the rebuild.
 # ==============================================================================
 function Invoke-VerifyImageSha([string]$Path) {
-    if ($Script:IMG_SHA_DONE) { Log 'SHA256 already verified this session, skipping'; return $true }
+    if ($Script:IMG_SHA_DONE -eq $Path) { Log "SHA256 already verified for this image, skipping: $Path"; return $true }
     Say '--------------------------------------------------------' 'Cyan'
     Say (T 'ShaHeader') 'Cyan'
     $userHash = ''
@@ -249,6 +249,6 @@ function Invoke-VerifyImageSha([string]$Path) {
         elseif ($res -eq 'error') { Say (T 'ShaSkipErr') 'Yellow' }
     } else { Say (T 'ShaSkipUser') 'Yellow' }
     Say '--------------------------------------------------------' 'Cyan'
-    $Script:IMG_SHA_DONE = $true
+    $Script:IMG_SHA_DONE = $Path
     return $true
 }

@@ -51,18 +51,7 @@ function Confirm([string]$prompt = $null) {
 }
 
 # ==============================================================================
-# CLI flags
-# ==============================================================================
-if ($Version) { Write-Output $Script:TOOL_VERSION; exit 0 }
-if ($Help) {
-    Write-Output "GSI Flash Tool $($Script:TOOL_VERSION)"
-    Write-Output "Build: $($Script:BUILD)"
-    Write-Output "Usage: gsi-tool.ps1 [-Lang en|ru] [-Serial <serial>] [-StrictVersions] [-Admin] [-Version] [-Help]"
-    exit 0
-}
-
-# ==============================================================================
-# Environment checks
+# Environment checks (CLI flags are handled by gsi-tool.ps1 after loading i18n)
 # ==============================================================================
 if (-not [Environment]::Is64BitOperatingSystem) {
     Write-Host 'Windows 10/11 x64 required.' -ForegroundColor Red
@@ -86,7 +75,7 @@ Add-Content -LiteralPath $Script:LOG -Value "Build:   $($Script:BUILD)" -Encodin
 Add-Content -LiteralPath $Script:LOG -Value "Lang: $($Script:Lang) (PSUICulture=$PSUICulture, CurrentUI=$([System.Globalization.CultureInfo]::CurrentUICulture.Name), Installed=$([System.Globalization.CultureInfo]::InstalledUICulture.Name))" -Encoding UTF8
 Add-Content -LiteralPath $Script:LOG -Value "StrictVersions: $($Script:STRICT_VERSIONS)" -Encoding UTF8
 Add-Content -LiteralPath $Script:LOG -Value "Serial: $(if ($Script:Serial) { $Script:Serial } else { '(auto)' })" -Encoding UTF8
-Add-Content -LiteralPath $Script:LOG -Value "PSScriptRoot: $PSScriptRoot" -Encoding UTF8
+Add-Content -LiteralPath $Script:LOG -Value "ROOT_DIR: $($Script:ROOT_DIR)" -Encoding UTF8
 
 # ==============================================================================
 # Tool detection + version check
@@ -94,7 +83,7 @@ Add-Content -LiteralPath $Script:LOG -Value "PSScriptRoot: $PSScriptRoot" -Encod
 function Get-ExePath([string]$name) {
     $cmd = Get-Command $name -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    $local = Join-Path $PSScriptRoot "$name.exe"
+    $local = Join-Path $Script:ROOT_DIR "$name.exe"
     if (Test-Path -LiteralPath $local) { return $local }
     return $null
 }
@@ -214,6 +203,34 @@ function Test-ToolVersions {
     } else {
         Say "  7-Zip    : $((T 'ToolMissing'))" 'Yellow'
         LogWarn "7-Zip not found"
+        $problems++
+    }
+
+    $zstdPath = $null
+    $zstdCmd = Get-Command 'zstd.exe' -ErrorAction SilentlyContinue
+    if (-not $zstdCmd) { $zstdCmd = Get-Command 'zstd' -ErrorAction SilentlyContinue }
+    if ($zstdCmd) { $zstdPath = $zstdCmd.Source }
+    else {
+        $localZstd = Join-Path $Script:ROOT_DIR 'zstd.exe'
+        if (Test-Path -LiteralPath $localZstd) { $zstdPath = $localZstd }
+    }
+    if ($zstdPath) {
+        $v = Get-ToolVersion $zstdPath
+        if (-not $v) {
+            Say "  zstd     : $((T 'VersionUnknown'))  ($zstdPath)" 'Yellow'
+            LogWarn "zstd version unknown"
+            $problems++
+        } elseif ((Compare-ToolVersion $v '1.0.0') -lt 0) {
+            Say ("  zstd     : $v  " + ((T 'VersionTooOld') -f '1.0')) 'Yellow'
+            LogWarn "zstd version too old: $v (need >= 1.0)"
+            $problems++
+        } else {
+            Say "  zstd     : $v  ($zstdPath)" 'Green'
+            Log "zstd: $v"
+        }
+    } else {
+        Say "  zstd     : $((T 'ToolMissing')) (optional, 7z fallback)" 'Yellow'
+        LogWarn "zstd not found (7z fallback available)"
     }
 
     return $problems
@@ -222,24 +239,31 @@ function Test-ToolVersions {
 # ==============================================================================
 # Fastboot / ADB wrappers
 # ==============================================================================
-function Format-Args([string[]]$Args) {
-    return ($Args | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+function Format-CmdArg([string]$Text) {
+    $s = ($Text -replace '"', '\"')
+    if ($s -match '\s' -or $Text -match '"') { return '"' + $s + '"' }
+    return $s
+}
+
+function Format-Args([string[]]$CmdArgs) {
+    return ($CmdArgs | ForEach-Object { Format-CmdArg $_ }) -join ' '
 }
 
 function Invoke-Fb {
+    [CmdletBinding(PositionalBinding=$false)]
     param(
+        [Parameter(ValueFromRemainingArguments=$true)][string[]]$CommandArgs,
         [int]$TimeoutSec = 30,
-        [switch]$Tolerant,
-        [Parameter(ValueFromRemainingArguments=$true)][string[]]$Args
+        [switch]$Tolerant
     )
-    $cmdArgs = @()
-    if ($Script:Serial) { $cmdArgs += @('-s', $Script:Serial) }
-    $cmdArgs += $Args
-    Log "fastboot $($Args -join ' ')"
+    $exeArgs = @()
+    if ($Script:Serial) { $exeArgs += @('-s', $Script:Serial) }
+    $exeArgs += $CommandArgs
+    Log "fastboot $($CommandArgs -join ' ')"
 
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo.FileName               = $Script:FASTBOOT_PATH
-    $proc.StartInfo.Arguments              = Format-Args $cmdArgs
+    $proc.StartInfo.Arguments              = Format-Args $exeArgs
     $proc.StartInfo.RedirectStandardOutput = $true
     $proc.StartInfo.RedirectStandardError  = $true
     $proc.StartInfo.UseShellExecute        = $false
@@ -279,18 +303,19 @@ function Invoke-Fb {
 }
 
 function Invoke-Adb {
+    [CmdletBinding(PositionalBinding=$false)]
     param(
-        [int]$TimeoutSec = 30,
-        [Parameter(ValueFromRemainingArguments=$true)][string[]]$Args
+        [Parameter(ValueFromRemainingArguments=$true)][string[]]$CommandArgs,
+        [int]$TimeoutSec = 30
     )
-    $cmdArgs = @()
-    if ($Script:Serial) { $cmdArgs += @('-s', $Script:Serial) }
-    $cmdArgs += $Args
-    Log "adb $($Args -join ' ')"
+    $exeArgs = @()
+    if ($Script:Serial) { $exeArgs += @('-s', $Script:Serial) }
+    $exeArgs += $CommandArgs
+    Log "adb $($CommandArgs -join ' ')"
 
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo.FileName               = $Script:ADB_PATH
-    $proc.StartInfo.Arguments              = Format-Args $cmdArgs
+    $proc.StartInfo.Arguments              = Format-Args $exeArgs
     $proc.StartInfo.RedirectStandardOutput = $true
     $proc.StartInfo.RedirectStandardError  = $true
     $proc.StartInfo.UseShellExecute        = $false
@@ -326,15 +351,15 @@ function Invoke-Adb {
 }
 
 function Invoke-FbFlash {
-    param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Args)
-    if (-not (Invoke-Fb -TimeoutSec $Script:FLASH_TIMEOUT @Args)) {
-        LogErr "fb_flash FAILED: fastboot $($Args -join ' ')"
+    param([Parameter(ValueFromRemainingArguments=$true)][string[]]$CommandArgs)
+    if (-not (Invoke-Fb -TimeoutSec $Script:FLASH_TIMEOUT @CommandArgs)) {
+        LogErr "fb_flash FAILED: fastboot $($CommandArgs -join ' ')"
         Say (T 'Error') 'Red'
-        Say "  fastboot $($Args -join ' ') FAILED. See log: $($Script:LOG)" 'Red'
+        Say "  fastboot $($CommandArgs -join ' ') FAILED. See log: $($Script:LOG)" 'Red'
         Say '  DO NOT REBOOT the device.' 'Red'
         return $false
     }
-    Log "fb_flash OK: fastboot $($Args -join ' ')"
+    Log "fb_flash OK: fastboot $($CommandArgs -join ' ')"
     return $true
 }
 

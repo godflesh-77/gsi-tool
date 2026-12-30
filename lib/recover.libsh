@@ -14,7 +14,7 @@ run_user_recover() {
         return 1
     fi
     wait_for_adb || { t UbNoAdb; return 1; }
-    local dirs d_idx bdir items types idx choice tok a b n cur name tp apks uid fld
+    local dirs d_idx bdir items types idx choice tok a b n cur name tp apks uid fld tmp tmp_tar tt te tm tfld
     local -A inc exc; local -a sel_idx toks
 mapfile -t dirs < <(find . -maxdepth 1 -type d -name "backup_*" | sed 's|^\./||' | sort)
 [ "${#dirs[@]}" -eq 0 ] && { t UrNoDirs; return 1; }
@@ -102,30 +102,42 @@ for idx in "${sel_idx[@]}"; do
     tf UrRest "$(date +%H:%M:%S)" "$cur" "${#sel_idx[@]}" "$name"
     case "$tp" in
         app)
-            tmp=$(mktemp -d); zstd -dc "$bdir/$name.apk.tar.zst" | tar -xf - -C "$tmp"
-            mapfile -t apks < <(find "$tmp" -name "*.apk")
-            if [ "${#apks[@]}" -gt 0 ]; then
-                _ub_adb install-multiple -g "${apks[@]}"
-                perms=$(_ub_adb shell "dumpsys package $name" 2>/dev/null | tr -d '\r')
-                for op in MANAGE_EXTERNAL_STORAGE SYSTEM_ALERT_WINDOW WRITE_SETTINGS REQUEST_INSTALL_PACKAGES; do
-                    [[ "$perms" == *"$op"* ]] && _ub_adb shell "su -c 'appops set $name $op allow'" >/dev/null 2>&1
-                done
+            tmp=$(mktemp -d); tmp_tar="$tmp.apk.tar"
+            if zstd -dc "$bdir/$name.apk.tar.zst" > "$tmp_tar" && tar -xf "$tmp_tar" -C "$tmp"; then
+                mapfile -t apks < <(find "$tmp" -name "*.apk")
+                if [ "${#apks[@]}" -gt 0 ]; then
+                    _ub_adb install-multiple -g "${apks[@]}"
+                    perms=$(_ub_adb shell "dumpsys package $name" 2>/dev/null | tr -d '\r')
+                    for op in MANAGE_EXTERNAL_STORAGE SYSTEM_ALERT_WINDOW WRITE_SETTINGS REQUEST_INSTALL_PACKAGES; do
+                        [[ "$perms" == *"$op"* ]] && _ub_adb shell "su -c 'appops set $name $op allow'" >/dev/null 2>&1
+                    done
+                fi
+            else
+                log_err "failed to unpack APK archive for $name"
             fi
-            rm -rf "$tmp"
+            rm -f "$tmp_tar"; rm -rf "$tmp"
             if [ -f "$bdir/$name.data.tar.zst" ]; then
                 _ub_adb shell am force-stop "$name" >/dev/null 2>&1
                 uid=$(_ub_adb shell "dumpsys package $name | grep -E 'appId=|userId=' | head -n1" | tr -d '\r' | sed -E 's/.*(appId|userId)=([0-9]+).*/\2/' | tr -d '[:space:]')
                 [ -z "$uid" ] && uid=$(_ub_adb shell "su -c 'stat -c %u /data/data/$name'" 2>/dev/null | tr -d '\r[:space:]')
                 if [ -n "$uid" ]; then
-                    tt=$(mktemp --suffix=.tar); zstd -dc "$bdir/$name.data.tar.zst" > "$tt"
-                    _ub_adb push "$tt" /data/local/tmp/r_d.tar >/dev/null; rm -f "$tt"
-                    _ub_adb shell "su -c 'rm -rf /data/data/$name/* && tar -xf /data/local/tmp/r_d.tar -C /data/data && chown -R $uid:$uid /data/data/$name && restorecon -RF /data/data/$name && rm -f /data/local/tmp/r_d.tar'"
+                    tt=$(mktemp --suffix=.tar)
+                    if zstd -dc "$bdir/$name.data.tar.zst" > "$tt" && _ub_adb push "$tt" /data/local/tmp/r_d.tar >/dev/null; then
+                        _ub_adb shell "su -c 'rm -rf /data/data/$name/* && tar -xf /data/local/tmp/r_d.tar -C /data/data && chown -R $uid:$uid /data/data/$name && restorecon -RF /data/data/$name && rm -f /data/local/tmp/r_d.tar'"
+                    else
+                        log_err "failed to prepare /data/data restore for $name (data untouched)"
+                    fi
+                    rm -f "$tt"
                 fi
             fi
             if [ -f "$bdir/$name.extdata.tar.zst" ]; then
-                te=$(mktemp --suffix=.tar); zstd -dc "$bdir/$name.extdata.tar.zst" > "$te"
-                _ub_adb push "$te" /data/local/tmp/r_e.tar >/dev/null; rm -f "$te"
-                _ub_adb shell "su -c 'rm -rf /sdcard/Android/data/$name && tar -xf /data/local/tmp/r_e.tar -C /sdcard/Android/data && rm -f /data/local/tmp/r_e.tar'"
+                te=$(mktemp --suffix=.tar)
+                if zstd -dc "$bdir/$name.extdata.tar.zst" > "$te" && _ub_adb push "$te" /data/local/tmp/r_e.tar >/dev/null; then
+                    _ub_adb shell "su -c 'rm -rf /sdcard/Android/data/$name && tar -xf /data/local/tmp/r_e.tar -C /sdcard/Android/data && rm -f /data/local/tmp/r_e.tar'"
+                else
+                    log_err "failed to prepare extdata restore for $name (data untouched)"
+                fi
+                rm -f "$te"
             fi ;;
         set)
             while IFS=: read -r ns kv; do
@@ -133,11 +145,18 @@ for idx in "${sel_idx[@]}"; do
                 k="${kv%%=*}"; v="${kv#*=}"
                 [ "$k" = "$kv" ] && continue
                 [[ "$k" =~ ^(android_id|bluetooth_address|device_name|boot_count)$ ]] && continue
-                _ub_adb shell "settings put $ns \"$k\" \"$v\"" 2>/dev/null
+                esc_v=${v//\\/\\\\}
+                esc_v=${esc_v//\"/\\\"}
+                esc_v=${esc_v//\$/\\\$}
+                esc_v=${esc_v//\`/\\\`}
+                _ub_adb shell "settings put $ns \"$k\" \"$esc_v\"" 2>/dev/null
             done < "$bdir/_android_settings.txt" ;;
         wifi)
-            _ub_adb push "$bdir/_wifi_store.xml" /data/local/tmp/w.xml >/dev/null
-            _ub_adb shell "su -c 'cmd wifi set-wifi-enabled disabled; D=/data/misc/apexdata/com.android.wifi; [ ! -d \$D ] && D=/data/misc/wifi; cp /data/local/tmp/w.xml \$D/WifiConfigStore.xml && chown system:system \$D/WifiConfigStore.xml && chmod 600 \$D/WifiConfigStore.xml && restorecon \$D/WifiConfigStore.xml && rm -f /data/local/tmp/w.xml; cmd wifi set-wifi-enabled enabled'" ;;
+            if _ub_adb push "$bdir/_wifi_store.xml" /data/local/tmp/w.xml >/dev/null; then
+                _ub_adb shell "su -c 'cmd wifi set-wifi-enabled disabled; D=/data/misc/apexdata/com.android.wifi; [ ! -d \$D ] && D=/data/misc/wifi; cp /data/local/tmp/w.xml \$D/WifiConfigStore.xml && chown system:system \$D/WifiConfigStore.xml && chmod 600 \$D/WifiConfigStore.xml && restorecon \$D/WifiConfigStore.xml && rm -f /data/local/tmp/w.xml; cmd wifi set-wifi-enabled enabled'"
+            else
+                log_err "failed to push Wi-Fi store"
+            fi ;;
         call)
             python3 -c '
 import re, subprocess
@@ -176,13 +195,21 @@ ins("content://call_log/calls", "'"$bdir"'/_calls.raw", [("number","s"),("date",
 ins("content://sms", "'"$bdir"'/_sms.raw", [("address","s"),("date","l"),("type","i"),("body","s"),("read","i")])
 ' ;;
         mod)
-            tm=$(mktemp --suffix=.tar); zstd -dc "$bdir/_adb_modules.tar.zst" > "$tm"
-            _ub_adb push "$tm" /data/local/tmp/r_m.tar >/dev/null; rm -f "$tm"
-            _ub_adb shell "su -c 'mkdir -p /data/adb/modules && tar -xf /data/local/tmp/r_m.tar -C /data/adb && chmod -R 755 /data/adb/modules/*/*.sh 2>/dev/null; restorecon -RF /data/adb/modules && rm -f /data/local/tmp/r_m.tar'" ;;
+            tm=$(mktemp --suffix=.tar)
+            if zstd -dc "$bdir/_adb_modules.tar.zst" > "$tm" && _ub_adb push "$tm" /data/local/tmp/r_m.tar >/dev/null; then
+                _ub_adb shell "su -c 'mkdir -p /data/adb/modules && tar -xf /data/local/tmp/r_m.tar -C /data/adb && chmod -R 755 /data/adb/modules/*/*.sh 2>/dev/null; restorecon -RF /data/adb/modules && rm -f /data/local/tmp/r_m.tar'"
+            else
+                log_err "failed to restore /data/adb/modules"
+            fi
+            rm -f "$tm" ;;
         fld:*)
-            tfld=$(mktemp --suffix=.tar); zstd -dc "$bdir/_sdcard_${tp#fld:}.tar.zst" > "$tfld"
-            _ub_adb push "$tfld" /data/local/tmp/r_f.tar >/dev/null; rm -f "$tfld"
-            _ub_adb shell "su -c 'tar -xf /data/local/tmp/r_f.tar -C /sdcard && rm -f /data/local/tmp/r_f.tar'" ;;
+            tfld=$(mktemp --suffix=.tar)
+            if zstd -dc "$bdir/_sdcard_${tp#fld:}.tar.zst" > "$tfld" && _ub_adb push "$tfld" /data/local/tmp/r_f.tar >/dev/null; then
+                _ub_adb shell "su -c 'tar -xf /data/local/tmp/r_f.tar -C /sdcard && rm -f /data/local/tmp/r_f.tar'"
+            else
+                log_err "failed to restore /sdcard/${tp#fld:}"
+            fi
+            rm -f "$tfld" ;;
     esac
 done
 
