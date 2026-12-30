@@ -4,9 +4,14 @@
 
 run_user_recover() {
     log "=== START run_user_recover ==="
+    if ! command -v zstd >/dev/null 2>&1; then
+        echo "$(t UbNoZstd)" >&2
+        log_err "zstd not found"
+        return 1
+    fi
     wait_for_adb || { t UbNoAdb; return 1; }
     local dirs d_idx bdir items types idx choice tok a b n cur name tp apks uid fld
-    local -A inc exc; local -a sel_idx
+    local -A inc exc; local -a sel_idx toks
 mapfile -t dirs < <(find . -maxdepth 1 -type d -name "backup_*" | sed 's|^\./||' | sort)
 [ "${#dirs[@]}" -eq 0 ] && { t UrNoDirs; return 1; }
 if [ "${#dirs[@]}" -eq 1 ]; then bdir="${dirs[0]}"; tf UrSelDir "$bdir"
@@ -44,7 +49,8 @@ while true; do
     [ "$choice" = "0" ] && { t UbBye; return 0; }
     [ -z "$choice" ] && { t UbBad; continue; }
     declare -A inc=() exc=(); ok=1
-    for tok in ${choice//,/ }; do
+    read -ra toks <<< "${choice//,/ }"
+    for tok in "${toks[@]}"; do
         case "${tok^^}" in
             ALL|ВСЕ|A|"*") for ((i=1;i<=total;i++)); do inc[$i]=1; done ;;
             *)
@@ -67,6 +73,13 @@ while true; do
 done
 
 [[ "$(_ub_adb shell "su -c id" 2>/dev/null)" != *"uid=0"* ]] && { t UbNoRoot >&2; return 1; }
+for idx in "${sel_idx[@]}"; do
+    if [ "${types[$idx]}" = "call" ] && ! command -v python3 >/dev/null 2>&1; then
+        echo "ERROR: python3 is required to restore contacts/calls/SMS" >&2
+        log_err "python3 not found"
+        return 1
+    fi
+done
 SECONDS=0; cur=0
 for idx in "${sel_idx[@]}"; do
     cur=$((cur+1)); name="${items[$idx]}"; tp="${types[$idx]}"
@@ -99,7 +112,10 @@ for idx in "${sel_idx[@]}"; do
                 _ub_adb shell "su -c 'rm -rf /sdcard/Android/data/$name && tar -xf /data/local/tmp/r_e.tar -C /sdcard/Android/data && rm -f /data/local/tmp/r_e.tar'"
             fi ;;
         set)
-            while IFS=: read -r ns k v; do
+            while IFS=: read -r ns kv; do
+                [[ "$ns" =~ ^(system|secure|global)$ ]] || continue
+                k="${kv%%=*}"; v="${kv#*=}"
+                [ "$k" = "$kv" ] && continue
                 [[ "$k" =~ ^(android_id|bluetooth_address|device_name|boot_count)$ ]] && continue
                 _ub_adb shell "settings put $ns \"$k\" \"$v\"" 2>/dev/null
             done < "$bdir/_android_settings.txt" ;;

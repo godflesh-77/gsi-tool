@@ -22,14 +22,6 @@ for ($w = 0; $w -lt 15; $w++) {
 }
 if ($st -ne "device") { _Ub-Out (T "UbNoAdb"); return }
 
-$st = ""
-for ($w = 0; $w -lt 15; $w++) {
-    $st = ((_Ub-Adb @("get-state") 2>$null) -join "").Trim()
-    if ($st -eq "device") { break }
-    Start-Sleep -Seconds 1
-}
-if ($st -ne "device") { _Ub-Out (T "UbNoAdb"); return }
-
 $pkgs = @(_Ub-Adb @("shell","pm","list","packages","-3") 2>$null | ForEach-Object { ($_ -replace "`r","" -replace "^package:","").Trim() } | Where-Object { $_ } | Sort-Object)
 $total = $pkgs.Count
 if ($total -eq 0) { _Ub-Out (T "UbNoAdb"); return }
@@ -139,13 +131,45 @@ function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     return $cnt
 }
 
+function Compress-StagedApks([string]$Stage, [string]$OutFile) {
+    $stageTar = Join-Path (Split-Path $Stage -Parent) ".stage_apk.tar"
+    if (Get-Command tar -ErrorAction SilentlyContinue) {
+        & tar -cf $stageTar -C $Stage .
+    } elseif ($comp.Type -eq "7z") {
+        Push-Location $Stage
+        try { & $comp.Path a -ttar -mx=0 $stageTar . | Out-Null } finally { Pop-Location }
+    }
+    if (-not (Test-Path $stageTar)) { return 0 }
+    $size = (Get-Item $stageTar).Length
+    if ($comp.Type -eq "zstd") { & $comp.Path -T0 -6 -f -o $OutFile $stageTar | Out-Null }
+    else { & $comp.Path a -txz -mx=6 $OutFile $stageTar | Out-Null }
+    Remove-Item $stageTar -Force -ErrorAction SilentlyContinue
+    return $size
+}
+
+# Android/toybox tar usually lacks GNU --transform; fall back to staged adb pull.
+$hasTransform = ((_Ub-Adb @("shell","tar","--help") 2>$null) -join "`n") -match '--transform'
+
 $cur = 0
 foreach ($pkg in $selPkgs) {
     $cur++
     Log ((T "UbBkApp") -f @((Get-Date -Format "HH:mm:ss"), $cur, $selPkgs.Count, $pkg)); Write-Host ((T "UbBkApp") -f @((Get-Date -Format "HH:mm:ss"), $cur, $selPkgs.Count, $pkg))
     $pmOut = (_Ub-Adb @("shell","pm","path",$pkg) | Select-Object -First 1) -replace "`r","" -replace "^package:",""
     $apkDir = ($pmOut -replace "/[^/]+$","").Trim()
-    $rawBytes += Stream-TarZst "su -c 'tar -cf - -C `"$apkDir`" . --transform=`"s,^\.,apk,`" 2>/dev/null'" (Join-Path $bdir "$pkg.apk.$arcExt")
+    if ($hasTransform) {
+        $rawBytes += Stream-TarZst "su -c 'tar -cf - -C `"$apkDir`" . --transform=`"s,^\.,apk,`" 2>/dev/null'" (Join-Path $bdir "$pkg.apk.$arcExt")
+    } else {
+        $stage = Join-Path $bdir (".stage_" + $pkg)
+        New-Item -ItemType Directory -Path $stage -Force | Out-Null
+        $apkList = @(_Ub-Adb @("shell","su -c `"find '$apkDir' -maxdepth 1 -name '*.apk'`"") 2>$null | ForEach-Object { ($_ -replace "`r","").Trim() } | Where-Object { $_ -match '\.apk$' })
+        $apkIdx = 0
+        foreach ($ap in $apkList) {
+            $dest = Join-Path $stage ("apk_{0}.apk" -f $apkIdx)
+            if ((_Ub-Adb @("pull",$ap,$dest) 2>$null) -and (Test-Path $dest)) { $apkIdx++ }
+        }
+        if ($apkIdx -gt 0) { $rawBytes += Compress-StagedApks $stage (Join-Path $bdir "$pkg.apk.$arcExt") }
+        Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
     $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"$pkg/cache`" --exclude=`"$pkg/code_cache`" -C /data/data `"$pkg`" 2>/dev/null'" (Join-Path $bdir "$pkg.data.$arcExt")
     $hasExt = ((_Ub-Adb @("shell","[ -d `"/sdcard/Android/data/$pkg`" ] && echo Y")) -join "") -replace "`r",""
     if ($hasExt.Trim() -eq "Y") {

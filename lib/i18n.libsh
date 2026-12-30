@@ -1,4 +1,3 @@
-
 # ==============================================================================
 # CLI flags
 # ==============================================================================
@@ -9,24 +8,25 @@ FORCE_LANG=""
 SERIAL=""
 STRICT_VERSIONS="no"
 while [ $# -gt 0 ]; do
-    case "$1" in
-        -Version|--version|-v) echo "$TOOL_VERSION"; exit 0 ;;
-        -Help|--help|-h)
+    opt="${1,,}"   # bash CLI flags are case-sensitive; match PowerShell's case-insensitivity
+    case "$opt" in
+        -version|--version|-v) echo "$TOOL_VERSION"; exit 0 ;;
+        -help|--help|-h)
             echo "GSI Flash Tool $TOOL_VERSION"
             echo "Build: $BUILD"
             echo "Usage: $0 [-Version] [-Help] [-Lang ru|en] [-Serial <id>] [-StrictVersions]"
             echo "Long forms: --version --help --lang=ru --serial=<id> --strict-versions"
             exit 0
             ;;
-        -Lang|--lang)
+        -lang|--lang)
             [ $# -ge 2 ] || { echo "Error: $1 requires a value (ru|en)" >&2; exit 1; }
             FORCE_LANG="$2"; shift 2 ;;
-        --lang=*|-Lang=*) FORCE_LANG="${1#*=}"; shift ;;
-        -Serial|--serial)
+        --lang=*|-lang=*) FORCE_LANG="${1#*=}"; shift ;;
+        -serial|--serial)
             [ $# -ge 2 ] || { echo "Error: $1 requires a value (device serial)" >&2; exit 1; }
             SERIAL="$2"; shift 2 ;;
-        --serial=*|-Serial=*) SERIAL="${1#*=}"; shift ;;
-        -StrictVersions|--strict-versions) STRICT_VERSIONS="yes"; shift ;;
+        --serial=*|-serial=*) SERIAL="${1#*=}"; shift ;;
+        -strictversions|--strict-versions) STRICT_VERSIONS="yes"; shift ;;
         *) echo "Unknown option: $1 (try -Help)" >&2; exit 1 ;;
     esac
 done
@@ -320,7 +320,10 @@ MSG_RU[SideloadAnother]="Прошить ещё один ZIP? (y/N): "
 MSG_RU[ExitCodeMsg]="Код выхода: %s"
 
 if [ -n "$FORCE_LANG" ]; then
-    LANG_CODE="$FORCE_LANG"
+    case "${FORCE_LANG,,}" in
+        ru|en) LANG_CODE="${FORCE_LANG,,}" ;;
+        *) echo "Error: unsupported language '$FORCE_LANG' (ru|en)" >&2; exit 1 ;;
+    esac
 elif [[ "${LANG:-}" =~ ^ru ]] || [[ "${LC_ALL:-}" =~ ^ru ]] || [[ "${LC_MESSAGES:-}" =~ ^ru ]]; then
     LANG_CODE="ru"
 fi
@@ -338,7 +341,7 @@ tf() {
     local key="$1"; shift
     local fmt
     fmt="$(t "$key")"
-    printf "$fmt" "$@"
+    printf -- "$fmt" "$@"
 }
 
 # ==============================================================================
@@ -425,3 +428,5 @@ MSG_RU[UrItems]="Элементы в %s: %d\n"
 MSG_RU[UrPItem]="Выбор (1 3, 5-8, all -2, 0=выход): "
 MSG_RU[UrRest]="[%s] >>> Восстановление (%d/%d): %s\n"
 MSG_RU[UrDone]="[%s] Готово! Восстановление завершено (время: %s)\n"
+MSG_EN[UbNoZstd]="ERROR: zstd is required for backup/restore (.tar.zst). Install zstd >= 1.0."
+MSG_RU[UbNoZstd]="ОШИБКА: для бэкапа/восстановления (.tar.zst) нужен zstd >= 1.0."

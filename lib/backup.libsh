@@ -4,6 +4,11 @@
 
 run_user_backup() {
     log "=== START run_user_backup ==="
+    if ! command -v zstd >/dev/null 2>&1; then
+        echo "$(t UbNoZstd)" >&2
+        log_err "zstd not found"
+        return 1
+    fi
     wait_for_adb || { t UbNoAdb; return 1; }
     local bdir="backup_$(date +%Y-%m-%d_%H-%M)"
     mkdir -p "$bdir"
@@ -11,11 +16,15 @@ run_user_backup() {
 
     local pkgs total i choice tok a b n idx pkg pm_out apk_dir has_ext has_mod fld
     local do_s do_w do_c do_m do_f ok extras raw_bytes comp_bytes saved_bytes cur
-    local -A inc exc; local -a sel_pkgs sd_dirs sel_folders
+    local -A inc exc; local -a sel_pkgs sd_dirs sel_folders toks
+    local transform_ok=""
 mapfile -t pkgs < <(_ub_adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://;/^$/d' | sort)
 total=${#pkgs[@]}
 [ "$total" -eq 0 ] && { rmdir "$bdir" 2>/dev/null || true; t UbNoAdb; return 1; }
 [[ "$(_ub_adb shell "su -c id" 2>/dev/null)" != *"uid=0"* ]] && { t UbNoRoot >&2; return 1; }
+
+# Some Android/toybox tar builds do not support GNU --transform.
+transform_ok=$(_ub_adb shell "tar --help 2>&1 | grep -q -- '--transform' && echo Y" | tr -d '\r')
 
 tf UbHead "$total"
 echo "------------------------------------------------------------"
@@ -31,7 +40,9 @@ while true; do
 
     declare -A inc=() exc=()
     do_s=0; do_w=0; do_c=0; do_m=0; do_f=0; ok=1
-    for tok in ${choice//,/ }; do
+    # read -ra splits on whitespace without pathname expansion (so '*' stays literal)
+    read -ra toks <<< "${choice//,/ }"
+    for tok in "${toks[@]}"; do
         case "${tok^^}" in
             ALL|ВСЕ|A|"*") for ((i=1;i<=total;i++)); do inc[$i]=1; done ;;
             S) do_s=1 ;; W) do_w=1 ;; C) do_c=1 ;; M) do_m=1 ;; F) do_f=1 ;;
@@ -60,8 +71,9 @@ if [ "$do_f" -eq 1 ]; then
     if [ "${#sd_dirs[@]}" -gt 0 ]; then
         for i in "${!sd_dirs[@]}"; do printf "  %2d) /sdcard/%s\n" "$((i+1))" "${sd_dirs[$i]}"; done
         read -rp "$(t UbFldHead)" f_ch; read -ra _t <<< "$f_ch"; f_ch="${_t[*]}"
-        for tok in ${f_ch//,/ }; do
-            if [[ "${tok^^}" =~ ^(ALL|ВСЕ|A|*)$ ]]; then sel_folders=("${sd_dirs[@]}"); break
+        read -ra toks <<< "${f_ch//,/ }"
+        for tok in "${toks[@]}"; do
+            if [[ "${tok^^}" =~ ^(ALL|ВСЕ|A|\*)$ ]]; then sel_folders=("${sd_dirs[@]}"); break
             elif [[ "$tok" =~ ^[0-9]+$ ]] && [ "$tok" -ge 1 ] && [ "$tok" -le "${#sd_dirs[@]}" ]; then sel_folders+=("${sd_dirs[$((tok-1))]}"); fi
         done
     fi
@@ -78,7 +90,26 @@ for pkg in "${sel_pkgs[@]}"; do
     tf UbBkApp "$(date +%H:%M:%S)" "$cur" "${#sel_pkgs[@]}" "$pkg"
     apk_dir=$(dirname "$(_ub_adb shell pm path "$pkg" | tr -d '\r' | head -n1 | sed 's/^package://')")
 
-    _ub_adb exec-out "su -c 'tar -cf - -C \"$apk_dir\" . --transform=\"s,^\.,apk,\" 2>/dev/null'" | stream_zst "$bdir/$pkg.apk.tar.zst"
+    if [ "$transform_ok" = "Y" ]; then
+        _ub_adb exec-out "su -c 'tar -cf - -C \"$apk_dir\" . --transform=\"s,^\.,apk,\" 2>/dev/null'" | stream_zst "$bdir/$pkg.apk.tar.zst"
+    else
+        # toybox tar lacks --transform: stream the APK directory and rename locally
+        local stage="$bdir/.stage_apk"
+        rm -rf "$stage"; mkdir -p "$stage"
+        if _ub_adb exec-out "su -c 'tar -cf - -C \"$apk_dir\" . 2>/dev/null'" | tar -xf - -C "$stage" 2>/dev/null; then
+            local -a apk_files=()
+            mapfile -d '' -t apk_files < <(find "$stage" -type f -name '*.apk' -print0)
+            local n=0 ap
+            for ap in "${apk_files[@]}"; do
+                mv -f "$ap" "$stage/apk_${n}.apk"
+                n=$((n+1))
+            done
+            if [ "$n" -gt 0 ]; then
+                tar -cf - -C "$stage" . | stream_zst "$bdir/$pkg.apk.tar.zst"
+            fi
+        fi
+        rm -rf "$stage"
+    fi
     _ub_adb exec-out "su -c 'tar -cf - --exclude=\"$pkg/cache\" --exclude=\"$pkg/code_cache\" -C /data/data \"$pkg\" 2>/dev/null'" | stream_zst "$bdir/$pkg.data.tar.zst"
     if [ "$(_ub_adb shell "[ -d \"/sdcard/Android/data/$pkg\" ] && echo Y" | tr -d '\r')" = "Y" ]; then
         _ub_adb exec-out "su -c 'tar -cf - -C /sdcard/Android/data \"$pkg\" 2>/dev/null'" | stream_zst "$bdir/$pkg.extdata.tar.zst"
@@ -87,7 +118,12 @@ done
 
 if [ "$do_s" -eq 1 ]; then
     tf UbBkSet "$(date +%H:%M:%S)"
-    raw_bytes=$((raw_bytes + $(stat -c%s "$bdir/_android_settings.txt" 2>/dev/null || echo 0)))
+    local set_file="$bdir/_android_settings.txt"
+    : > "$set_file"
+    for ns in system secure global; do
+        _ub_adb shell "settings list $ns" 2>/dev/null | tr -d '\r' | sed "s/^/${ns}:/" >> "$set_file"
+    done
+    raw_bytes=$((raw_bytes + $(stat -c%s "$set_file" 2>/dev/null || echo 0)))
 fi
 
 if [ "$do_w" -eq 1 ]; then

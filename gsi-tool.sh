@@ -57,9 +57,6 @@ on_int() {
     fi
     log "Interrupted by user (Ctrl+C)"
     trap - INT
-
-    log "Interrupted by user (Ctrl+C)"
-    trap - INT
     stty sane 2>/dev/null || true
     adb kill-server >/dev/null 2>&1 || true
     exit 130

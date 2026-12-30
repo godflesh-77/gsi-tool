@@ -354,6 +354,9 @@ sys_part() {
 # Image helpers (sparse-aware)
 # ==============================================================================
 
-_ub_adb() { [ -n "$SERIAL" ] && adb -s "$SERIAL" "$@" || adb "$@"; }
+# Never fall back to an arbitrary device when -Serial was given.
+_ub_adb() {
+    if [ -n "$SERIAL" ]; then adb -s "$SERIAL" "$@"; else adb "$@"; fi
+}
 _ub_dur() { printf "%dm %02ds" $((${1}/60)) $((${1}%60)); }
 _ub_sz()  { numfmt --to=iec-i --suffix=B "$1" 2>/dev/null || echo "${1} B"; }

@@ -234,9 +234,6 @@ backup_data_stream() {
 }
 
 # ==============================================================================
-# GKI kernels
-# ==============================================================================
-# ==============================================================================
 # Backup critical partitions (nvram/persist/modemst/...) via adb exec-out dd + gzip
 # Requires root (adb shell id → uid=0).
 # ==============================================================================
@@ -425,9 +422,10 @@ flash_gki_cores() {
     wait_for_fastboot || { echo "Fastboot not found." >&2; pause; return 1; }
     check_bootloader_unlocked || { pause; return 1; }
 
+    [ "$(get_slot_count)" = "1" ] && IS_AB_DEVICE="no" || IS_AB_DEVICE="yes"
     local slot
     slot=$(get_current_slot)
-    log "Target slot: $slot"
+    log "Target slot: $slot (A/B=$IS_AB_DEVICE)"
     local c
     read -rp "$(tf FlashToSlot "$slot") " c
     if [[ "$c" =~ ^[Yy]$ ]]; then

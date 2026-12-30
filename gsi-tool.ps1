@@ -77,8 +77,6 @@ $Script:LANG = Resolve-Language
 if ($Version) { Write-Host "gsi-tool $($Script:FULL_VERSION) (PowerShell)"; exit 0 }
 if ($Help) { Write-Host (T "HelpText"); exit 0 }
 
-$logDir
-
 function Show-DeviceInfo {
     Clear-Host; Say "==== $(T 'MenuCheckDev') ====" 'Cyan'
     $dArgs = @(); if ($Script:Serial) { $dArgs += @('-s', $Script:Serial) }
@@ -108,7 +106,7 @@ function Show-DeviceInfo {
     } else { Say "  fastboot: $((T 'ToolMissing'))" 'Red' }
 }
 
-    function Show-MainMenu {
+function Show-MainMenu {
     Clear-Host; Say "$(T 'MainMenuTitle') $($Script:FULL_VERSION) (PowerShell)" 'Cyan'; Say "$(T 'LogFile'): $($Script:LOG)" 'Gray'
     Say '========================================================' 'Cyan'
     Say "  1. $(T 'MenuCheckDev')"; Say "  2. $(T 'MenuBackup')"
