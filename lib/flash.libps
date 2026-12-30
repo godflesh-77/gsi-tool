@@ -1,4 +1,8 @@
-﻿# ==============================================================================
+﻿# ===============================================================================
+# lib/flash.libps — Partition Flashing, Super Rebuild, Sideload & GKI Kernels
+# ===============================================================================
+
+# ==============================================================================
 # Super reconstruction
 # ==============================================================================
 function Invoke-FreeSuperSpace {
@@ -84,7 +88,7 @@ function Confirm-Vbmeta {
     # PREPARE stage only: checks the file, warns, asks. The actual flashing
     # happens later in Invoke-VbmetaFlash — after SHA256 verification and
     # the user's final confirmation of the rebuild.
-    $vb = Join-Path $PSScriptRoot 'vbmeta.img'
+    $vb = Join-Path $Script:ROOT_DIR 'vbmeta.img'
     if (-not (Test-Path -LiteralPath $vb)) {
         LogWarn 'vbmeta.img not found, asking user'
         Say (T 'VbMissing') 'Yellow'
@@ -101,14 +105,14 @@ function Confirm-Vbmeta {
 
 function Invoke-VbmetaFlash {
     if (-not $Script:VBMETA_PENDING) { return $true }
-    $vb = Join-Path $PSScriptRoot 'vbmeta.img'
+    $vb = Join-Path $Script:ROOT_DIR 'vbmeta.img'
     Log "Flashing vbmeta: $vb"
     Say (T 'VbFlashing') 'Cyan'
     if (-not (Invoke-FbFlash '--disable-verity' '--disable-verification' 'flash' 'vbmeta' $vb)) {
         $Script:VBMETA_PENDING = $false
         return (Confirm (T 'VbContinueNo'))
     }
-    $vbs = Join-Path $PSScriptRoot 'vbmeta_system.img'
+    $vbs = Join-Path $Script:ROOT_DIR 'vbmeta_system.img'
     if (Test-Path -LiteralPath $vbs) {
         Log "Flashing vbmeta_system: $vbs"
         Say (T 'VbFlashing') 'Cyan'
@@ -174,7 +178,7 @@ function Backup-DataStream {
     }
 
     # --- output path ---
-    $backupDir = Join-Path $PSScriptRoot ("backups\data_" + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    $backupDir = Join-Path $Script:ROOT_DIR ("backups\data_" + (Get-Date -Format 'yyyyMMdd_HHmmss'))
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     $outFile = Join-Path $backupDir 'userdata_backup.tar.7z'
     Log "Backup target: $outFile"
@@ -316,7 +320,7 @@ function Backup-CriticalPartitions {
         Pause; return
     }
 
-    $backupDir = Join-Path $PSScriptRoot ("backups\partitions_" + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    $backupDir = Join-Path $Script:ROOT_DIR ("backups\partitions_" + (Get-Date -Format 'yyyyMMdd_HHmmss'))
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     Log "Partition backup target: $backupDir"
 
@@ -414,12 +418,15 @@ function Backup-CriticalPartitions {
     Pause
 }
 
+# ==============================================================================
+# ADB Sideload (recovery .zip flashing)
+# ==============================================================================
 function Sideload-RecoveryZip {
     Clear-Host
     Log "=== Sideload-RecoveryZip ==="
     Say (T 'SideloadTitle') 'Cyan'
 
-    $zips = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.zip' -File -ErrorAction SilentlyContinue)
+    $zips = @(Get-ChildItem -LiteralPath $Script:ROOT_DIR -Filter '*.zip' -File -ErrorAction SilentlyContinue)
     if ($zips.Count -eq 0) {
         LogWarn "No .zip files found"
         Say (T 'SideloadNoZip') 'Red'

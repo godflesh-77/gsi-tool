@@ -1,9 +1,13 @@
 # ==============================================================================
-# lib/backup.sh — Interactive User Data & Apps Backup Module
+# lib/backup.libsh — Interactive User Data & Apps Backup Module
 # ==============================================================================
 
 run_user_backup() {
     log "=== START run_user_backup ==="
+
+# ==============================================================================
+# 1. Preflight Checks (Compressor, ADB & Root)
+# ==============================================================================
     if ! command -v zstd >/dev/null 2>&1; then
         echo "$(t UbNoZstd)" >&2
         log_err "zstd not found"
@@ -26,6 +30,10 @@ total=${#pkgs[@]}
 # Some Android/toybox tar builds do not support GNU --transform.
 transform_ok=$(_ub_adb shell "tar --help 2>&1 | grep -q -- '--transform' && echo Y" | tr -d '\r')
 
+
+# ==============================================================================
+# 2. Interactive Selection (Apps, Extras & /sdcard Folders)
+# ==============================================================================
 tf UbHead "$total"
 echo "------------------------------------------------------------"
 t UbExit
@@ -82,6 +90,10 @@ fi
 extras=""; [ $do_s -eq 1 ] && extras+="S "; [ $do_w -eq 1 ] && extras+="W "; [ $do_c -eq 1 ] && extras+="C "; [ $do_m -eq 1 ] && extras+="M "; [ "${#sel_folders[@]}" -gt 0 ] && extras+="F(${#sel_folders[@]})"
 tf UbSel "${#sel_pkgs[@]}" "${extras:-none}"
 
+
+# ==============================================================================
+# 3. Backup Execution (Apps, Settings, Wi-Fi, Contacts/SMS, Modules & Folders)
+# ==============================================================================
 SECONDS=0; raw_bytes=0
 
 cur=0
@@ -156,6 +168,10 @@ for fld in "${sel_folders[@]}"; do
     _ub_adb exec-out "su -c 'tar -cf - --exclude=\"*/.thumbnails\" -C /sdcard \"$fld\" 2>/dev/null'" | stream_zst "$bdir/_sdcard_${fld}.tar.zst"
 done
 
+
+# ==============================================================================
+# 4. Compression Stats & Summary
+# ==============================================================================
 if [ -f "$bdir/.raw_bytes" ]; then
     pipe_bytes=$(awk '{s+=$1} END {print s+0}' "$bdir/.raw_bytes")
     raw_bytes=$((raw_bytes + pipe_bytes))

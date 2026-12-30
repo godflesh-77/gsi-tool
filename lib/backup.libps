@@ -1,12 +1,16 @@
 ﻿# ==============================================================================
-# lib/backup.ps1 — Interactive User Data & Apps Backup Module
+# lib/backup.libps — Interactive User Data & Apps Backup Module
 # ==============================================================================
 
 function Invoke-UserBackup {
     Log "=== START Invoke-UserBackup ==="
+
+# ==============================================================================
+# 1. Preflight Checks (Compressor, ADB & Root)
+# ==============================================================================
 function Find-Compressor {
     foreach ($cmd in @("zstd.exe","zstd")) { $z = Get-Command $cmd -ErrorAction SilentlyContinue; if ($z) { return @{ Type="zstd"; Path=$z.Source } } }
-    foreach ($p in @("$PSScriptRoot\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
+    foreach ($p in @("$Script:ROOT_DIR\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
     foreach ($cmd in @("7z.exe","7z")) { $sz = Get-Command $cmd -ErrorAction SilentlyContinue; if ($sz) { return @{ Type="7z"; Path=$sz.Source } } }
     return $null
 }
@@ -27,6 +31,10 @@ $total = $pkgs.Count
 if ($total -eq 0) { _Ub-Out (T "UbNoAdb"); return }
 if (((_Ub-Adb @("shell","su -c id") 2>$null) -join "") -notmatch "uid=0") { _Ub-Out (T "UbNoRoot") -ForegroundColor Red; return }
 
+
+# ==============================================================================
+# 2. Interactive Selection (Apps, Extras & /sdcard Folders)
+# ==============================================================================
 _Ub-Out ((T "UbHead") -f @($total))
 Write-Host ("-" * 60)
 _Ub-Out (T "UbExit")
@@ -96,6 +104,10 @@ $arcExt = if ($comp.Type -eq "zstd") { "tar.zst" } else { "tar.xz" }
 $bdir = "backup_{0}" -f (Get-Date -Format "yyyy-MM-dd_HH-mm")
 New-Item -ItemType Directory -Path $bdir -Force | Out-Null
 
+
+# ==============================================================================
+# 3. Archive Streaming & Staged APK Helpers
+# ==============================================================================
 function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     $pAdb = New-Object System.Diagnostics.Process
     $pAdb.StartInfo.FileName = "adb"
@@ -150,6 +162,10 @@ function Compress-StagedApks([string]$Stage, [string]$OutFile) {
 # Android/toybox tar usually lacks GNU --transform; fall back to staged adb pull.
 $hasTransform = ((_Ub-Adb @("shell","tar","--help") 2>$null) -join "`n") -match '--transform'
 
+
+# ==============================================================================
+# 4. Backup Execution (Apps, Settings, Wi-Fi, Contacts/SMS, Modules & Folders)
+# ==============================================================================
 $cur = 0
 foreach ($pkg in $selPkgs) {
     $cur++
@@ -226,6 +242,10 @@ foreach ($fld in $selFolders) {
     $rawBytes += Stream-TarZst "su -c 'tar -cf - --exclude=`"*/.thumbnails`" -C /sdcard `"$fld`" 2>/dev/null'" (Join-Path $bdir "_sdcard_${fld}.$arcExt")
 }
 
+
+# ==============================================================================
+# 5. Compression Stats & Summary
+# ==============================================================================
 $sw.Stop()
 [long]$compBytes = (Get-ChildItem $bdir -File | Measure-Object -Property Length -Sum).Sum
 [long]$savedBytes = if ($rawBytes -gt $compBytes) { $rawBytes - $compBytes } else { 0 }

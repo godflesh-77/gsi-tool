@@ -1,14 +1,18 @@
 ﻿# ==============================================================================
-# lib/recover.ps1 — Interactive User Data & Apps Restore Module
+# lib/recover.libps — Interactive User Data & Apps Restore Module
 # ==============================================================================
 
 function Find-Arc([string]$d, [string]$b) { foreach ($e in @(".tar.zst", ".tar.xz")) { $p = Join-Path $d ($b + $e); if (Test-Path $p) { return $p } }; return "" }
 function Invoke-UserRecover {
     Log "=== START Invoke-UserRecover ==="
+
+# ==============================================================================
+# 1. Preflight Checks & Backup Directory Selection
+# ==============================================================================
     if (-not (Wait-Adb)) { Say (T "UbNoAdb") "Yellow"; return }
 function Find-Decompressor {
     foreach ($cmd in @("zstd.exe","zstd")) { $z = Get-Command $cmd -ErrorAction SilentlyContinue; if ($z) { return @{ Type="zstd"; Path=$z.Source } } }
-    foreach ($p in @("$PSScriptRoot\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
+    foreach ($p in @("$Script:ROOT_DIR\..\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
     foreach ($cmd in @("7z.exe","7z")) { $sz = Get-Command $cmd -ErrorAction SilentlyContinue; if ($sz) { return @{ Type="7z"; Path=$sz.Source } } }
     return $null
 }
@@ -32,6 +36,10 @@ if ($dirs.Count -eq 1) {
     }
 }
 
+
+# ==============================================================================
+# 2. Archive Discovery & Interactive Item Selection
+# ==============================================================================
 $items = [System.Collections.Generic.List[string]]::new()
 $types = [System.Collections.Generic.List[string]]::new()
 Get-ChildItem -Path $bdir | Where-Object { $_.Name -match "\.apk\.tar\.(zst|xz)$" } | Sort-Object Name | ForEach-Object {
@@ -78,6 +86,10 @@ while ($true) {
 
 if (((_Ub-Adb @("shell","su -c id") 2>$null) -join "") -notmatch "uid=0") { _Ub-Out (T "UbNoRoot") -ForegroundColor Red; return }
 
+
+# ==============================================================================
+# 3. Archive Decompression Helper
+# ==============================================================================
 function Expand-TarZstToTar([string]$ZstFile, [string]$TarFile) {
     if ($decomp.Type -eq "zstd") {
         & $decomp.Path -dc -f $ZstFile -o $TarFile | Out-Null
@@ -94,6 +106,10 @@ function Expand-TarZstToTar([string]$ZstFile, [string]$TarFile) {
     }
 }
 
+
+# ==============================================================================
+# 4. Restore Execution (Apps, Settings, Wi-Fi, Contacts/SMS, Modules & Folders)
+# ==============================================================================
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $cur = 0
 foreach ($idx in $selIdx) {
@@ -172,8 +188,8 @@ foreach ($idx in $selIdx) {
             foreach ($row in ($ctxt -split "Row: " | Select-Object -Skip 1)) {
                 if ($row -match "raw_contact_id=(\d+)") {
                     $cid = $Matches[1]
-                    $mt = if ($row -match "mimetype=([\(^,
-\)n]+)") { $Matches[1].Trim() } else { "" }
+                    $mt = if ($row -match "mimetype=([^,
+]+)") { $Matches[1].Trim() } else { "" }
                     $d1 = if ($row -match "(?s)data1=(.*?)(?:, data2=|$)") { $Matches[1].Trim() } else { "" }
                     $d2 = if ($row -match "(?s)data2=(.*)$") { $Matches[1].Trim() } else { "NULL" }
                     if ($d1 -and $d1 -ne "NULL" -and ($allowed -contains $mt)) {
@@ -211,6 +227,10 @@ foreach ($idx in $selIdx) {
         _Ub-Adb @("shell","su -c `"tar -xf /data/local/tmp/r_f.tar -C /sdcard && rm -f /data/local/tmp/r_f.tar`"") | Out-Null
     }
 }
+
+# ==============================================================================
+# 5. Summary
+# ==============================================================================
 $sw.Stop()
 Write-Host ("-" * 60)
 Log ((T "UrDone") -f @((Get-Date -Format "HH:mm:ss"), (_Ub-Dur $sw.Elapsed.TotalSeconds))); Write-Host ((T "UrDone") -f @((Get-Date -Format "HH:mm:ss"), (_Ub-Dur $sw.Elapsed.TotalSeconds)))

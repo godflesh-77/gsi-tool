@@ -1,4 +1,11 @@
-﻿function Say([string]$text, [string]$color = 'White') {
+﻿# ==============================================================================
+# lib/core.libps — Core Logging, Tool Checks & ADB/Fastboot Helpers
+# ==============================================================================
+
+# ==============================================================================
+# Logging & Console Output
+# ==============================================================================
+function Say([string]$text, [string]$color = 'White') {
     Write-Host $text -ForegroundColor $color
 }
 
@@ -21,6 +28,9 @@ function LogRaw([string]$text) {
     if ($Script:LOG -and $text) { Add-Content -LiteralPath $Script:LOG -Value $text -Encoding UTF8 }
 }
 
+# ==============================================================================
+# Interactive Prompts
+# ==============================================================================
 function Pause() {
     Write-Host ''
     Write-Host -NoNewline (T 'PressKey')
@@ -328,6 +338,9 @@ function Invoke-FbFlash {
     return $true
 }
 
+# ==============================================================================
+# Device Connection & Wait Helpers
+# ==============================================================================
 function Get-AdbDevices {
     $cmdArgs = @()
     if ($Script:Serial) { $cmdArgs += @('-s', $Script:Serial) }
@@ -378,6 +391,9 @@ function Wait-Fastboot {
     return $false
 }
 
+# ==============================================================================
+# Bootloader & Partition Variables
+# ==============================================================================
 function Get-FastbootVar([string]$name) {
     $cmdArgs = @()
     if ($Script:Serial) { $cmdArgs += @('-s', $Script:Serial) }
@@ -429,6 +445,9 @@ function Get-SysPart([string]$slot) {
 }
 
 
+# ==============================================================================
+# Shared Backup / Restore Helpers
+# ==============================================================================
 function _Ub-Adb([string[]]$a) { if ($Script:Serial) { & $Script:ADB_PATH -s $Script:Serial @a } else { & $Script:ADB_PATH @a } }
 function _Ub-Dur([int]$s) { "{0}m {1:D2}s" -f [math]::Floor($s/60), ($s%60) }
 function _Ub-Sz([long]$b) { if ($b -ge 1GB) { "{0:N2} GiB" -f ($b/1GB) } elseif ($b -ge 1MB) { "{0:N2} MiB" -f ($b/1MB) } elseif ($b -ge 1KB) { "{0:N2} KiB" -f ($b/1KB) } else { "$b B" } }

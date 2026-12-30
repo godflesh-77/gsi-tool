@@ -40,6 +40,9 @@ if ($Admin -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.W
 }
 # ---------------------------------------------------------------------------
 
+# ==============================================================================
+# Configuration & Defaults
+# ==============================================================================
 $Script:TOOL_VERSION = '1.2.0'
 
 $buildHash = $null
@@ -77,6 +80,10 @@ $Script:LANG = Resolve-Language
 if ($Version) { Write-Host "gsi-tool $($Script:FULL_VERSION) (PowerShell)"; exit 0 }
 if ($Help) { Write-Host (T "HelpText"); exit 0 }
 
+
+# ==============================================================================
+# Device Diagnostics
+# ==============================================================================
 function Show-DeviceInfo {
     Clear-Host; Say "==== $(T 'MenuCheckDev') ====" 'Cyan'
     $dArgs = @(); if ($Script:Serial) { $dArgs += @('-s', $Script:Serial) }
@@ -106,6 +113,10 @@ function Show-DeviceInfo {
     } else { Say "  fastboot: $((T 'ToolMissing'))" 'Red' }
 }
 
+
+# ==============================================================================
+# Interactive Menus & Fastbootd Connection
+# ==============================================================================
 function Show-MainMenu {
     Clear-Host; Say "$(T 'MainMenuTitle') $($Script:FULL_VERSION) (PowerShell)" 'Cyan'; Say "$(T 'LogFile'): $($Script:LOG)" 'Gray'
     Say '========================================================' 'Cyan'
@@ -150,6 +161,10 @@ function Connect-Fastbootd {
         Pause
     }
 }
+
+# ==============================================================================
+# GSI Flash Orchestrator
+# ==============================================================================
 function Do-Flash([string]$Mode) {
     Log "=== Do-Flash mode=$Mode ==="
     $img = Select-SystemImage; if (-not $img) { return }
@@ -180,6 +195,10 @@ function Do-Flash([string]$Mode) {
     [void](Invoke-Fb 'reboot'); Say (T 'FlashOk') 'Green'; Pause; exit 0
 }
 
+
+# ==============================================================================
+# MAIN FLOW
+# ==============================================================================
 $Script:ADB_PATH      = Get-ExePath 'adb'
 $Script:FASTBOOT_PATH = Get-ExePath 'fastboot'
 Find-7Zip | Out-Null

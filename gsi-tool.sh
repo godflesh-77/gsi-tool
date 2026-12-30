@@ -22,7 +22,10 @@ else
 fi
 FULL_VERSION="${TOOL_VERSION}+build.${BUILD}"
 
-# --------- defaults ---------
+# ==============================================================================
+# Configuration & Defaults
+# ==============================================================================
+
 LANG_CODE="en"
 FORCE_LANG=""
 SERIAL=""
@@ -64,7 +67,7 @@ on_int() {
 trap on_int INT
 
 # ==============================================================================
-# Load Modules (pass "$@" to i18n.sh for CLI flag parsing)
+# Load Modules (pass "$@" to i18n.libsh for CLI flag parsing)
 # ==============================================================================
 for mod in i18n.libsh core.libsh images.libsh flash.libsh backup.libsh recover.libsh; do
     if [ ! -f "$SCRIPT_DIR/lib/$mod" ]; then
@@ -74,30 +77,28 @@ for mod in i18n.libsh core.libsh images.libsh flash.libsh backup.libsh recover.l
     source "$SCRIPT_DIR/lib/$mod" "$@"
 done
 
+
+# ==============================================================================
+# Device Diagnostics
+# ==============================================================================
 show_device_info() {
     clear
     echo "==== $(t MenuCheckDev) ====" >&2
     local a_args=() f_args=()
     [ -n "$SERIAL" ] && a_args+=("-s" "$SERIAL") && f_args+=("-s" "$SERIAL")
     echo "-- ADB --" >&2
-    local adb_out; adb_out=$(adb "${a_args[@]}" devices 2>/dev/null | tr -d "
-")
+    local adb_out; adb_out=$(adb "${a_args[@]}" devices 2>/dev/null | tr -d '')
     echo "$adb_out" >&2
     if echo "$adb_out" | grep -qE "[[:space:]](device|recovery)$"; then
-        local m v b su; m=$(adb "${a_args[@]}" shell getprop ro.product.model 2>/dev/null | tr -d "
-")
-        v=$(adb "${a_args[@]}" shell getprop ro.build.version.release 2>/dev/null | tr -d "
-")
-        b=$(adb "${a_args[@]}" shell getprop ro.build.display.id 2>/dev/null | tr -d "
-")
-        su=$(adb "${a_args[@]}" shell "su -c id 2>/dev/null || id" 2>/dev/null | tr -d "
-" | head -n1)
+        local m v b su; m=$(adb "${a_args[@]}" shell getprop ro.product.model 2>/dev/null | tr -d '')
+        v=$(adb "${a_args[@]}" shell getprop ro.build.version.release 2>/dev/null | tr -d '')
+        b=$(adb "${a_args[@]}" shell getprop ro.build.display.id 2>/dev/null | tr -d '')
+        su=$(adb "${a_args[@]}" shell "su -c id 2>/dev/null || id" 2>/dev/null | tr -d '' | head -n1)
         echo "  Model   : ${m:-unknown}" >&2; echo "  Android : ${v:-unknown} ($b)" >&2; echo "  Shell/SU: ${su:-none}" >&2
         log "Device info (ADB): model=$m android=$v su=$su"
     fi
     echo "" >&2; echo "-- Fastboot --" >&2
-    local fb_out; fb_out=$(fastboot "${f_args[@]}" devices 2>/dev/null | tr -d "
-")
+    local fb_out; fb_out=$(fastboot "${f_args[@]}" devices 2>/dev/null | tr -d '')
     echo "$fb_out" >&2
     if echo "$fb_out" | grep -qE "fastbootd?$"; then
         local p u sc cs us; p=$(fb_getvar product); u=$(fb_getvar unlocked); sc=$(fb_getvar slot-count); cs=$(fb_getvar current-slot); us=$(fb_getvar is-userspace)
@@ -106,6 +107,10 @@ show_device_info() {
     fi
 }
 
+
+# ==============================================================================
+# Interactive Menus & Fastbootd Connection
+# ==============================================================================
 show_main_menu() {
     clear; echo "$(t MainMenuTitle) $FULL_VERSION (Linux)" >&2; echo "$(t LogFile): $LOG" >&2
     echo "========================================================" >&2
@@ -151,6 +156,10 @@ connect_fastbootd() {
     done
 }
 
+
+# ==============================================================================
+# GSI Flash Orchestrator
+# ==============================================================================
 do_flash() {
     local mode="$1"
     log "=== Do-Flash mode=$mode ==="

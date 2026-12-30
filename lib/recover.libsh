@@ -1,9 +1,13 @@
 # ==============================================================================
-# lib/recover.sh — Interactive User Data & Apps Restore Module
+# lib/recover.libsh — Interactive User Data & Apps Restore Module
 # ==============================================================================
 
 run_user_recover() {
     log "=== START run_user_recover ==="
+
+# ==============================================================================
+# 1. Preflight Checks & Backup Directory Selection
+# ==============================================================================
     if ! command -v zstd >/dev/null 2>&1; then
         echo "$(t UbNoZstd)" >&2
         log_err "zstd not found"
@@ -27,6 +31,10 @@ else
     done
 fi
 
+
+# ==============================================================================
+# 2. Archive Discovery & Interactive Item Selection
+# ==============================================================================
 items=(); types=()
 shopt -s nullglob
 for f in "$bdir"/*.apk.tar.zst; do items+=("$(basename "$f" .apk.tar.zst)"); types+=("app"); done
@@ -72,6 +80,10 @@ while true; do
     t UbBad
 done
 
+
+# ==============================================================================
+# 3. Root & Dependency Verification
+# ==============================================================================
 [[ "$(_ub_adb shell "su -c id" 2>/dev/null)" != *"uid=0"* ]] && { t UbNoRoot >&2; return 1; }
 for idx in "${sel_idx[@]}"; do
     if [ "${types[$idx]}" = "call" ] && ! command -v python3 >/dev/null 2>&1; then
@@ -80,6 +92,10 @@ for idx in "${sel_idx[@]}"; do
         return 1
     fi
 done
+
+# ==============================================================================
+# 4. Restore Execution (Apps, Settings, Wi-Fi, Contacts/SMS, Modules & Folders)
+# ==============================================================================
 SECONDS=0; cur=0
 for idx in "${sel_idx[@]}"; do
     cur=$((cur+1)); name="${items[$idx]}"; tp="${types[$idx]}"
@@ -170,6 +186,10 @@ ins("content://sms", "'"$bdir"'/_sms.raw", [("address","s"),("date","l"),("type"
     esac
 done
 
+
+# ==============================================================================
+# 5. Summary
+# ==============================================================================
 echo "------------------------------------------------------------"
 tf UrDone "$(date +%H:%M:%S)" "$(_ub_dur "$SECONDS")"
 

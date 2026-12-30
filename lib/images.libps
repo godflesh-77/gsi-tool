@@ -1,4 +1,11 @@
 ﻿# ==============================================================================
+# lib/images.libps — Sparse Image Inspection, SHA256 & Decompression
+# ==============================================================================
+
+# ==============================================================================
+# Storage & Sparse Header Inspection
+# ==============================================================================
+# ==============================================================================
 # Image helpers
 # ==============================================================================
 function Get-ImageSize([string]$Path) {
@@ -56,6 +63,10 @@ function Get-PartitionSize([UInt64]$RawBytes) {
     return [UInt64]$aligned + $margin
 }
 
+
+# ==============================================================================
+# SHA256 Checksum Verification
+# ==============================================================================
 function Invoke-VerifySha256([string]$Path, [string]$Hash) {
     $hashSrc = if ($Hash -eq 'file') { 'file' } elseif ($Hash) { 'inline' } else { 'none' }
     Log "Verify SHA256: Path=$Path HashSource=$hashSrc"
@@ -96,7 +107,7 @@ function Select-SystemImage {
     $excludePatterns = @('vbmeta','^boot','init_boot','vendor','recovery','super','dtbo','userdata','metadata','system_dlkm')
     $all = @()
     foreach ($ext in @('*.img','*.img.xz','*.img.gz','*.img.zst')) {
-        $all += @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter $ext -File -ErrorAction SilentlyContinue)
+        $all += @(Get-ChildItem -LiteralPath $Script:ROOT_DIR -Filter $ext -File -ErrorAction SilentlyContinue)
     }
     $sys = @()
     foreach ($f in $all) {
@@ -154,7 +165,7 @@ function Select-SystemImage {
 
 function Select-BootImage {
     param([string]$Mask, [string]$Prompt)
-    $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter $Mask -File -ErrorAction SilentlyContinue)
+    $files = @(Get-ChildItem -LiteralPath $Script:ROOT_DIR -Filter $Mask -File -ErrorAction SilentlyContinue)
     if ($files.Count -eq 0) { LogErr "No files matching $Mask"; Say "No files matching $Mask" 'Red'; return $null }
     if ($files.Count -eq 1) { Log "Auto-selected: $($files[0].Name)"; Say "Found: $($files[0].Name)" 'Green'; return $files[0].FullName }
     Say $Prompt 'Cyan'
@@ -171,6 +182,10 @@ function Select-BootImage {
     }
 }
 
+
+# ==============================================================================
+# Decompress Compressed Images (.xz / .gz / .zst)
+# ==============================================================================
 function Resolve-SystemImage([string]$Path) {
     $lower = $Path.ToLower()
     foreach ($spec in @(
