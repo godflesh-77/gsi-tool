@@ -103,7 +103,7 @@ interactive_file_select() {
     for f in "${files[@]}"; do echo "   $c) $f" >&2; c=$((c+1)); done
     local choice
     while true; do
-        read -rp "$(t Input)" choice
+        read_prompt "$(t Input)" choice
         choice=$(sanitize_choice "$choice")
         [ "$choice" = "0" ] && { eval "$old"; return 1; }
         if [ -n "$choice" ] && [ "$choice" -ge 1 ] && [ "$choice" -le ${#files[@]} ]; then
@@ -176,7 +176,7 @@ select_system_image() {
     done
     local choice
     while true; do
-        read -rp "$(t Input)" choice
+        read_prompt "$(t Input)" choice
         choice=$(sanitize_choice "$choice")
         if [ "$choice" = "0" ]; then log "cancelled"; return 1; fi
         if [ -n "$choice" ] && [ "$choice" -ge 1 ] && [ "$choice" -le ${#sys[@]} ]; then
@@ -267,7 +267,7 @@ verify_image_sha() {
         user_hash="file"
     else
         echo "$(t ShaPrompt)" >&2
-        read -rp "$(t ShaPromptShort): " user_hash
+        read_prompt "$(t ShaPromptShort): " user_hash
         log "SHA256 input: $( [ -n "$user_hash" ] && echo provided || echo skipped )"
     fi
     if [ -n "$user_hash" ]; then

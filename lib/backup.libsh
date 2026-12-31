@@ -57,7 +57,7 @@ echo "------------------------------------------------------------"
 t UbFound
 
 while true; do
-    read -rp "$(t UbPrompt)" choice; read -ra _t <<< "$choice"; choice="${_t[*]}"
+    read_prompt "$(t UbPrompt)" choice; read -ra _t <<< "$choice"; choice="${_t[*]}"
     [ "$choice" = "0" ] && { rmdir "$bdir" 2>/dev/null || true; t UbBye; return 0; }
     [ -z "$choice" ] && { t UbBad; continue; }
 
@@ -93,7 +93,7 @@ if [ "$do_f" -eq 1 ]; then
     mapfile -t sd_dirs < <(_ub_adb shell "su -c 'ls -1 /sdcard'" 2>/dev/null | tr -d '\r' | grep -vxE 'Android|Backups|lost\+found|\.thumbnails|\..*' | sort)
     if [ "${#sd_dirs[@]}" -gt 0 ]; then
         for i in "${!sd_dirs[@]}"; do printf "  %2d) /sdcard/%s\n" "$((i+1))" "${sd_dirs[$i]}"; done
-        read -rp "$(t UbFldHead)" f_ch; read -ra _t <<< "$f_ch"; f_ch="${_t[*]}"
+        read_prompt "$(t UbFldHead)" f_ch; read -ra _t <<< "$f_ch"; f_ch="${_t[*]}"
         read -ra toks <<< "${f_ch//,/ }"
         for tok in "${toks[@]}"; do
             if [[ "${tok^^}" =~ ^(ALL|ВСЕ|A|\*)$ ]]; then sel_folders=("${sd_dirs[@]}"); break

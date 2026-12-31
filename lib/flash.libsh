@@ -358,7 +358,7 @@ sideload_recovery_zip() {
 
         echo "$(t SideloadReady)" >&2
         local ans
-        read -rp "> " ans
+        read_prompt "> " ans
         if [[ "$ans" =~ ^[Rr]eboot ]]; then
             log "Rebooting to sideload mode"
             echo "$(t SideloadReboot)" >&2
@@ -437,7 +437,7 @@ flash_gki_cores() {
     slot=$(get_current_slot)
     log "Target slot: $slot (A/B=$IS_AB_DEVICE)"
     local c
-    read -rp "$(tf FlashToSlot "$slot") " c
+    read_prompt "$(tf FlashToSlot "$slot") " c
     if [[ "$c" =~ ^[Yy]$ ]]; then
         fb_flash flash "boot_$slot"        "$boot_file"   || { pause; return 1; }
         fb_flash flash "vendor_boot_$slot" "$vendor_file" || { pause; return 1; }

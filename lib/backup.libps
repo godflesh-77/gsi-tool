@@ -12,7 +12,7 @@ function Find-Compressor {
     $localZstd = Join-Path $Script:ROOT_DIR "zstd.exe"
     if (Test-Path -LiteralPath $localZstd) { return @{ Type="zstd"; Path=$localZstd } }
     foreach ($cmd in @("zstd.exe","zstd")) { $z = Get-Command $cmd -ErrorAction SilentlyContinue; if ($z) { return @{ Type="zstd"; Path=$z.Source } } }
-    foreach ($p in @("$Script:ROOT_DIR\7z.exe", "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path $p)) { return @{ Type="7z"; Path=$p } } }
+    foreach ($p in @((Join-Path $Script:ROOT_DIR '7z.exe'), "$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) { if ($p -and (Test-Path -LiteralPath $p)) { return @{ Type="7z"; Path=$p } } }
     foreach ($cmd in @("7z.exe","7z")) { $sz = Get-Command $cmd -ErrorAction SilentlyContinue; if ($sz) { return @{ Type="7z"; Path=$sz.Source } } }
     return $null
 }
@@ -120,6 +120,7 @@ function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     $pAdb.StartInfo.UseShellExecute = $false
     $pAdb.StartInfo.RedirectStandardOutput = $true
     $pAdb.StartInfo.RedirectStandardError = $true
+    $pAdb.StartInfo.RedirectStandardInput = $true
 
     $pCmp = New-Object System.Diagnostics.Process
     $pCmp.StartInfo.FileName = $comp.Path
@@ -134,6 +135,7 @@ function Stream-TarZst([string]$RemoteCmd, [string]$OutFile) {
     $pCmp.StartInfo.RedirectStandardError = $true
 
     $null = $pAdb.Start()
+    try { $pAdb.StandardInput.Close() } catch { }
     $null = $pCmp.Start()
     $adbErr = $pAdb.StandardError.ReadToEndAsync()
     $cmpOut = $pCmp.StandardOutput.ReadToEndAsync()

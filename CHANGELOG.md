@@ -8,7 +8,7 @@ Versioning: [SemVer](https://semver.org/).
 
 _(nothing yet)_
 
-## [1.2.0] — 2026-12-30
+## [1.2.0] — 2026-12-31
 
 - **Architectural refactor & cross-platform user backup/restore.** Monolithic scripts split into `lib/` modules; interactive app/settings/Wi-Fi/contacts/modules/sdcard backup and restore integrated on both platforms.
 
@@ -27,6 +27,9 @@ _(nothing yet)_
 - **PowerShell CLI, UAC & launcher.** Localized `-Help` text with full build ID via new `HelpText` key, quoted UAC relaunch path and matching `pwsh.exe`/`powershell.exe`, 7-Zip/zstd version checks with hard-fail, local `7z.exe`/`zstd.exe` lookup, `$Script:ROOT_DIR`-based backup folders, exit-code and stderr handling in `Stream-TarZst` / restore, and `gsi-tool.cmd` exit-code propagation from Windows Terminal.
 - **Linux backup/restore reliability.** `stream_zst` now detects compressor failures via a FIFO and `wait`, `zstd -dc` / `adb push` failures abort destructive restores, and system settings values are shell-escaped before `settings put`.
 - **Earlier fixes for backup, ranges, CLI & partition sizing.** Settings backup includes section `S`, range tokens no longer glob-expand, `_ub_adb` respects `-Serial`, `tar --transform` fallback, `IS_AB_DEVICE` update in `flash_gki_cores`, case-insensitive CLI flags with `-Lang` validation, and `zstd`/`python3` presence checks.
+- **EOF-safe prompts (Linux).** All interactive `read` calls now go through `read_prompt`: closed stdin / Ctrl+D exits cleanly instead of failing forever and hot-looping the menus on empty choices; EOF at a yes/no prompt is treated as No.
+- **No stdin theft by device subprocesses.** Every `adb`/`fastboot` call in the Linux modules (`_ub_adb`, `fb`, `fb_tolerant`, `fb_getvar`, `wait_for_*`, device-info and kill-server) runs with stdin redirected from `/dev/null`, so device commands can no longer consume piped/type-ahead menu answers; the embedded Python contacts restorer uses `stdin=DEVNULL`; failed `settings put` calls are now logged. PowerShell `Invoke-Adb` / `Invoke-Fb` / `Stream-TarZst` likewise redirect and immediately close child stdin.
+- **Verified on a real rooted device.** With `android-tools` 37.0.1 installed, the tool was exercised against an INOI A75 Elegance (Android 16, slot A, KernelSU root) reachable as `emulator-5554`: real `adb devices`/`getprop` device info, `Wait-Adb`, menu navigation and the settings-value escaping round-trip all pass.
 ## [1.1.6] — 2026-11-01
 
 - **Hotfix.** Devices reporting `fastbootd` in `fastboot devices` were never

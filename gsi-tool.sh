@@ -61,7 +61,7 @@ on_int() {
     log "Interrupted by user (Ctrl+C)"
     trap - INT
     stty sane 2>/dev/null || true
-    adb kill-server >/dev/null 2>&1 || true
+    adb kill-server </dev/null >/dev/null 2>&1 || true
     exit 130
 }
 trap on_int INT
@@ -87,18 +87,18 @@ show_device_info() {
     local a_args=() f_args=()
     [ -n "$SERIAL" ] && a_args+=("-s" "$SERIAL") && f_args+=("-s" "$SERIAL")
     echo "-- ADB --" >&2
-    local adb_out; adb_out=$(adb "${a_args[@]}" devices 2>/dev/null | tr -d '')
+    local adb_out; adb_out=$(adb "${a_args[@]}" devices </dev/null 2>/dev/null | tr -d '')
     echo "$adb_out" >&2
     if echo "$adb_out" | grep -qE "[[:space:]](device|recovery)$"; then
-        local m v b su; m=$(adb "${a_args[@]}" shell getprop ro.product.model 2>/dev/null | tr -d '')
-        v=$(adb "${a_args[@]}" shell getprop ro.build.version.release 2>/dev/null | tr -d '')
-        b=$(adb "${a_args[@]}" shell getprop ro.build.display.id 2>/dev/null | tr -d '')
-        su=$(adb "${a_args[@]}" shell "su -c id 2>/dev/null || id" 2>/dev/null | tr -d '' | head -n1)
+        local m v b su; m=$(adb "${a_args[@]}" shell getprop ro.product.model </dev/null 2>/dev/null | tr -d '')
+        v=$(adb "${a_args[@]}" shell getprop ro.build.version.release </dev/null 2>/dev/null | tr -d '')
+        b=$(adb "${a_args[@]}" shell getprop ro.build.display.id </dev/null 2>/dev/null | tr -d '')
+        su=$(adb "${a_args[@]}" shell "su -c id 2>/dev/null || id" </dev/null 2>/dev/null | tr -d '' | head -n1)
         echo "  Model   : ${m:-unknown}" >&2; echo "  Android : ${v:-unknown} ($b)" >&2; echo "  Shell/SU: ${su:-none}" >&2
         log "Device info (ADB): model=$m android=$v su=$su"
     fi
     echo "" >&2; echo "-- Fastboot --" >&2
-    local fb_out; fb_out=$(fastboot "${f_args[@]}" devices 2>/dev/null | tr -d '')
+    local fb_out; fb_out=$(fastboot "${f_args[@]}" devices </dev/null 2>/dev/null | tr -d '')
     echo "$fb_out" >&2
     if echo "$fb_out" | grep -qE "fastbootd?$"; then
         local p u sc cs us; p=$(fb_getvar product); u=$(fb_getvar unlocked); sc=$(fb_getvar slot-count); cs=$(fb_getvar current-slot); us=$(fb_getvar is-userspace)
@@ -117,19 +117,19 @@ show_main_menu() {
     echo "  1. $(t MenuCheckDev)" >&2; echo "  2. $(t MenuBackup)" >&2
     echo "  3. $(t MenuFlash)" >&2; echo "  4. $(t MenuService)" >&2; echo "  0. $(t Exit)" >&2
     echo "========================================================" >&2
-    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Main menu: choice=[$MENU_CHOICE]"
+    local raw; read_prompt "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Main menu: choice=[$MENU_CHOICE]"
 }
 show_backup_menu() {
     clear; echo "==== $(t MenuBackup) ====" >&2
     echo "  1. $(t UserBackupMenu)" >&2; echo "  2. $(t UserRecoverMenu)" >&2
     echo "  3. $(t Backing)" >&2; echo "  4. $(t PartBackupMenu)" >&2; echo "  0. $(t Back)" >&2
-    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Backup menu: choice=[$MENU_CHOICE]"
+    local raw; read_prompt "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Backup menu: choice=[$MENU_CHOICE]"
 }
 show_flash_entry_menu() {
     clear; echo "==== $(t FlashEntryTitle) ====" >&2
     echo "  1. $(t MenuFromAndroid)" >&2; echo "  2. $(t MenuFromRecovery)" >&2
     echo "  3. $(t MenuFromBoot)" >&2; echo "  4. $(t MenuAlreadyFb)" >&2; echo "  0. $(t Back)" >&2
-    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Flash entry menu: choice=[$MENU_CHOICE]"
+    local raw; read_prompt "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Flash entry menu: choice=[$MENU_CHOICE]"
 }
 show_action_menu() {
     clear
@@ -137,12 +137,12 @@ show_action_menu() {
     echo "  1. $(t ActionUpdate)" >&2; echo "  2. $(t ActionReset)" >&2; echo "  3. $(t ActionSlot)" >&2
     echo "  4. $(t ActionSwitch)" >&2; echo "  5. $(t ActionDirty)" >&2; echo "  0. $(t Back)" >&2
     echo "========================================================" >&2
-    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Action menu: choice=[$MENU_CHOICE]"
+    local raw; read_prompt "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Action menu: choice=[$MENU_CHOICE]"
 }
 show_service_menu() {
     clear; echo "==== $(t MenuService) ====" >&2
     echo "  1. $(t FlashingGki)" >&2; echo "  2. $(t EmergencyFix)" >&2; echo "  3. $(t SideloadMenu)" >&2; echo "  0. $(t Back)" >&2
-    local raw; read -rp "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Service menu: choice=[$MENU_CHOICE]"
+    local raw; read_prompt "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Service menu: choice=[$MENU_CHOICE]"
 }
 connect_fastbootd() {
     while true; do
@@ -173,7 +173,7 @@ do_flash() {
         slot)
             local sc
             while true; do
-                read -rp "$(t EnterSlot)" sc
+                read_prompt "$(t EnterSlot)" sc
                 # sanitize for slot letters only (sanitize_choice strips non-digits!)
                 sc=$(printf '%s' "$sc" | tr -d '[:space:]' | tr 'A-B' 'a-b' | cut -c1)
                 [ -z "$sc" ] && sc="$CURRENT_SLOT"
@@ -241,7 +241,7 @@ fi
 while true; do
     show_main_menu; c="$MENU_CHOICE"
     case "$c" in
-        0) log "Exit from main menu"; trap - INT; stty sane 2>/dev/null || true; adb kill-server >/dev/null 2>&1 || true; exit 0 ;;
+        0) log "Exit from main menu"; trap - INT; stty sane 2>/dev/null || true; adb kill-server </dev/null >/dev/null 2>&1 || true; exit 0 ;;
         1) show_device_info; pause ;;
         2) while true; do show_backup_menu; b="$MENU_CHOICE"; [ "$b" = "0" ] && break
                case "$b" in 1) run_user_backup | tee -a "$LOG" ;; 2) run_user_recover | tee -a "$LOG" ;; 3) backup_data_stream ;; 4) backup_critical_partitions ;; esac; pause

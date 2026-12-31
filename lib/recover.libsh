@@ -23,7 +23,7 @@ else
     t UrMultiDir; t UbExit
     for i in "${!dirs[@]}"; do printf "%3d) %s\n" "$((i+1))" "${dirs[$i]}"; done
     while true; do
-        read -rp "$(tf UrPDir "${#dirs[@]}")" d_idx; read -ra _t <<< "$d_idx"; d_idx="${_t[*]}"
+        read_prompt "$(tf UrPDir "${#dirs[@]}")" d_idx; read -ra _t <<< "$d_idx"; d_idx="${_t[*]}"
         [ "$d_idx" = "0" ] && { t UbBye; return 0; }
         [ -z "$d_idx" ] && { bdir="${dirs[-1]}"; break; }
         [[ "$d_idx" =~ ^[0-9]+$ ]] && [ "$d_idx" -ge 1 ] && [ "$d_idx" -le "${#dirs[@]}" ] && { bdir="${dirs[$((d_idx-1))]}"; break; }
@@ -53,7 +53,7 @@ for i in "${!items[@]}"; do printf "%3d) %s\n" "$((i+1))" "${items[$i]}"; done
 echo "------------------------------------------------------------"
 
 while true; do
-    read -rp "$(t UrPItem)" choice; read -ra _t <<< "$choice"; choice="${_t[*]}"
+    read_prompt "$(t UrPItem)" choice; read -ra _t <<< "$choice"; choice="${_t[*]}"
     [ "$choice" = "0" ] && { t UbBye; return 0; }
     [ -z "$choice" ] && { t UbBad; continue; }
     declare -A inc=() exc=(); ok=1
@@ -149,7 +149,9 @@ for idx in "${sel_idx[@]}"; do
                 esc_v=${esc_v//\"/\\\"}
                 esc_v=${esc_v//\$/\\\$}
                 esc_v=${esc_v//\`/\\\`}
-                _ub_adb shell "settings put $ns \"$k\" \"$esc_v\"" 2>/dev/null
+                if ! _ub_adb shell "settings put $ns \"$k\" \"$esc_v\"" 2>/dev/null; then
+                    log_err "settings put failed for $ns:$k (value skipped)"
+                fi
             done < "$bdir/_android_settings.txt" ;;
         wifi)
             if _ub_adb push "$bdir/_wifi_store.xml" /data/local/tmp/w.xml >/dev/null; then
@@ -163,7 +165,7 @@ import re, subprocess
 ser = "'"$SERIAL"'"
 base = ["adb", "-s", ser] if ser else ["adb"]
 def run_su(cmd):
-    return subprocess.run(base + ["shell", "su", "-c", cmd], capture_output=True, text=True).stdout
+    return subprocess.run(base + ["shell", "su", "-c", cmd], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
 def ins(uri, fn, fields):
     try: txt = open(fn, encoding="utf-8", errors="ignore").read()
     except: return

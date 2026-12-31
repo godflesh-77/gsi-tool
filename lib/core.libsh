@@ -18,11 +18,28 @@ pause() { read -rp "$(t PressKey)" _; }
 confirm() {
     local prompt="${1:-$(t EnterConfirm)}"
     local r
-    read -rp "$prompt " r
+    if ! read -rp "$prompt " r; then
+        # EOF at a yes/no prompt means "no", let the caller cancel gracefully.
+        log "Confirm '$prompt' -> EOF (treated as No)"
+        return 1
+    fi
     local res=0
     [[ "$r" =~ ^[Yy]$ ]] && res=1
     log "Confirm '$prompt' -> $res"
     return $((1-res))
+}
+
+# Prompted line reader with EOF handling: closed stdin / Ctrl+D must end the
+# tool (or the command-substitution subshell), not make `read` fail forever and
+# hot-loop the menus on empty choices.
+read_prompt() {
+    local prompt="$1" var="$2" line
+    if ! read -rp "$prompt" line; then
+        echo >&2
+        log "stdin EOF at prompt; exiting"
+        exit 0
+    fi
+    printf -v "$var" '%s' "$line"
 }
 
 # Sanitize user input from `read`: strip CR, ESC, control chars, whitespace.
@@ -182,9 +199,9 @@ wait_for_adb() {
     while [ $c -lt $tmo ]; do
         local devs
         if [ -n "$SERIAL" ]; then
-            devs=$(adb -s "$SERIAL" devices 2>/dev/null | tail -n +2 | tr -d '\r' | grep -E '\s(device|recovery)$' || true)
+            devs=$(adb -s "$SERIAL" devices </dev/null 2>/dev/null | tail -n +2 | tr -d '\r' | grep -E '\s(device|recovery)$' || true)
         else
-            devs=$(adb devices 2>/dev/null | tail -n +2 | tr -d '\r' | grep -E '\s(device|recovery)$' || true)
+            devs=$(adb devices </dev/null 2>/dev/null | tail -n +2 | tr -d '\r' | grep -E '\s(device|recovery)$' || true)
         fi
         if [ -n "$devs" ]; then
             echo " $(t Ok)" >&2
@@ -204,9 +221,9 @@ wait_for_fastboot() {
     while [ $c -lt $tmo ]; do
         local devs
         if [ -n "$SERIAL" ]; then
-            devs=$(fastboot -s "$SERIAL" devices 2>/dev/null | tr -d '\r' | grep -E 'fastbootd?$' || true)
+            devs=$(fastboot -s "$SERIAL" devices </dev/null 2>/dev/null | tr -d '\r' | grep -E 'fastbootd?$' || true)
         else
-            devs=$(fastboot devices 2>/dev/null | tr -d '\r' | grep -E 'fastbootd?$' || true)
+            devs=$(fastboot devices </dev/null 2>/dev/null | tr -d '\r' | grep -E 'fastbootd?$' || true)
         fi
         if [ -n "$devs" ]; then
             echo " $(t Ok)" >&2
@@ -229,7 +246,7 @@ fb() {
     args+=("$@")
     log "fastboot ${*}"
     local out
-    out=$(timeout "$REBOOT_TIMEOUT" fastboot "${args[@]}" 2>&1)
+    out=$(timeout "$REBOOT_TIMEOUT" fastboot "${args[@]}" </dev/null 2>&1)
     local rc=$?
     [ -n "$out" ] && log_raw "  fb: $out"
     if [ $rc -eq 124 ]; then log_err "fastboot TIMEOUT after ${REBOOT_TIMEOUT}s"; return 1; fi
@@ -243,7 +260,7 @@ fb_tolerant() {
     args+=("$@")
     log "fastboot (tolerant) ${*}"
     local out
-    out=$(timeout "$REBOOT_TIMEOUT" fastboot "${args[@]}" 2>&1)
+    out=$(timeout "$REBOOT_TIMEOUT" fastboot "${args[@]}" </dev/null 2>&1)
     local rc=$?
     [ -n "$out" ] && log_raw "  fb: $out"
     if [ $rc -eq 124 ]; then log_err "fastboot TIMEOUT after ${REBOOT_TIMEOUT}s"; return 1; fi
@@ -302,9 +319,9 @@ fb_getvar() {
     local name="$1"
     local raw
     if [ -n "$SERIAL" ]; then
-        raw=$(fastboot -s "$SERIAL" getvar "$name" 2>&1)
+        raw=$(fastboot -s "$SERIAL" getvar "$name" </dev/null 2>&1)
     else
-        raw=$(fastboot getvar "$name" 2>&1)
+        raw=$(fastboot getvar "$name" </dev/null 2>&1)
     fi
     if [[ "$raw" =~ $name:[[:space:]]*([^[:space:]]+) ]]; then
         echo "${BASH_REMATCH[1]}" | tr -d '\r'
@@ -366,7 +383,9 @@ sys_part() {
 
 # Never fall back to an arbitrary device when -Serial was given.
 _ub_adb() {
-    if [ -n "$SERIAL" ]; then adb -s "$SERIAL" "$@"; else adb "$@"; fi
+    # </dev/null keeps adb from consuming the script's stdin (type-ahead /
+    # piped menu answers); none of the tool's adb calls stream data via stdin.
+    if [ -n "$SERIAL" ]; then adb -s "$SERIAL" "$@" </dev/null; else adb "$@" </dev/null; fi
 }
 _ub_dur() { printf "%dm %02ds" $((${1}/60)) $((${1}%60)); }
 _ub_sz()  { numfmt --to=iec-i --suffix=B "$1" 2>/dev/null || echo "${1} B"; }

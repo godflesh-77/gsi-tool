@@ -266,6 +266,7 @@ function Invoke-Fb {
     $proc.StartInfo.Arguments              = Format-Args $exeArgs
     $proc.StartInfo.RedirectStandardOutput = $true
     $proc.StartInfo.RedirectStandardError  = $true
+    $proc.StartInfo.RedirectStandardInput  = $true
     $proc.StartInfo.UseShellExecute        = $false
     $proc.StartInfo.CreateNoWindow         = $true
 
@@ -273,6 +274,7 @@ function Invoke-Fb {
         LogErr "Cannot start fastboot: $_"
         return $false
     }
+    try { $proc.StandardInput.Close() } catch { }
 
     $outTask = $proc.StandardOutput.ReadToEndAsync()
     $errTask = $proc.StandardError.ReadToEndAsync()
@@ -318,6 +320,7 @@ function Invoke-Adb {
     $proc.StartInfo.Arguments              = Format-Args $exeArgs
     $proc.StartInfo.RedirectStandardOutput = $true
     $proc.StartInfo.RedirectStandardError  = $true
+    $proc.StartInfo.RedirectStandardInput  = $true
     $proc.StartInfo.UseShellExecute        = $false
     $proc.StartInfo.CreateNoWindow         = $true
 
@@ -325,6 +328,7 @@ function Invoke-Adb {
         LogErr "Cannot start adb: $_"
         return $false
     }
+    try { $proc.StandardInput.Close() } catch { }
 
     $outTask = $proc.StandardOutput.ReadToEndAsync()
     $errTask = $proc.StandardError.ReadToEndAsync()
