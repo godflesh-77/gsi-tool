@@ -27,6 +27,7 @@ backup_*/
 # local dev tools
 arc.sh
 arc.cmd
+publish-release.sh
 *.patch
 *.py
 
