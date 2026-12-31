@@ -8,7 +8,7 @@
 # License:    MIT
 # ==============================================================================
 
-TOOL_VERSION="1.2.0"
+TOOL_VERSION="1.2.1"
 
 # Determine script directory independent of CWD (matches PS $PSScriptRoot)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
@@ -96,6 +96,12 @@ show_device_info() {
         su=$(adb "${a_args[@]}" shell "su -c id 2>/dev/null || id" </dev/null 2>/dev/null | tr -d '' | head -n1)
         echo "  Model   : ${m:-unknown}" >&2; echo "  Android : ${v:-unknown} ($b)" >&2; echo "  Shell/SU: ${su:-none}" >&2
         log "Device info (ADB): model=$m android=$v su=$su"
+        local fl_raw vb_raw fl vb
+        fl_raw=$(adb "${a_args[@]}" shell getprop ro.boot.flash.locked </dev/null 2>/dev/null)
+        vb_raw=$(adb "${a_args[@]}" shell getprop ro.boot.verifiedbootstate </dev/null 2>/dev/null)
+        fl="${fl_raw//$'\r'/}"; vb="${vb_raw//$'\r'/}"
+        echo "  Flash locked: ${fl:-n/a}  Verified boot: ${vb:-n/a}" >&2
+        log "Device info extra: flash.locked=$fl vboot=$vb"
     fi
     echo "" >&2; echo "-- Fastboot --" >&2
     local fb_out; fb_out=$(fastboot "${f_args[@]}" devices </dev/null 2>/dev/null | tr -d '')
@@ -105,6 +111,25 @@ show_device_info() {
         echo "  Product : ${p:-unknown} | Unlocked: ${u:-unknown} | Slots: ${sc:-1} (${cs:-n/a}) | Userspace: ${us:-no}" >&2
         log "Device info (FB): product=$p unlocked=$u slots=$sc current=$cs userspace=$us"
     fi
+
+    # --- Storage / super layout diagnostics (strictly read-only) ---
+    if echo "$adb_out" | grep -qE "[[:space:]](device|recovery)$"; then
+        echo "" >&2; echo "==== $(t DiagTitle) ====" >&2
+        echo "$(t DiagDf)" >&2
+        adb "${a_args[@]}" shell df -h </dev/null 2>/dev/null >&2 || true
+        echo "$(t DiagMapper)" >&2
+        adb "${a_args[@]}" shell "ls -1 /dev/block/mapper 2>/dev/null | grep -E 'system|product|vendor|odm'" </dev/null 2>/dev/null | tr '\n' ' ' >&2
+        echo "" >&2
+        if [[ "$su" == *"uid=0"* ]]; then
+            echo "$(t DiagSuper)" >&2
+            lp_file="$LOG_DIR/super_layout_$(date +%Y%m%d_%H%M%S)_$$.txt"
+            adb "${a_args[@]}" shell lpdump </dev/null 2>/dev/null | tee "$lp_file" >&2 || true
+            tf DiagSavedFmt "$lp_file" >&2
+        else
+            echo "$(t DiagNoLpdump)" >&2
+        fi
+    fi
+    detect_device_profile >/dev/null 2>&1 || true
 }
 
 
@@ -141,7 +166,9 @@ show_action_menu() {
 }
 show_service_menu() {
     clear; echo "==== $(t MenuService) ====" >&2
-    echo "  1. $(t FlashingGki)" >&2; echo "  2. $(t EmergencyFix)" >&2; echo "  3. $(t SideloadMenu)" >&2; echo "  0. $(t Back)" >&2
+    echo "  1. $(t FlashingGki)" >&2; echo "  2. $(t EmergencyFix)" >&2; echo "  3. $(t SideloadMenu)" >&2
+    echo "  4. $(t MenuRecovery)" >&2; echo "  5. $(t MenuLk)" >&2
+    echo "  6. $(t MenuGsiFix)" >&2; echo "  7. $(t MenuGuide)" >&2; echo "  0. $(t Back)" >&2
     local raw; read_prompt "$(t Input)" raw; MENU_CHOICE=$(sanitize_choice "$raw"); log "Service menu: choice=[$MENU_CHOICE]"
 }
 connect_fastbootd() {
@@ -196,7 +223,7 @@ do_flash() {
                 pause
                 return 1
             fi
-            fb reboot
+            post_flash_reboot
             log "Flash OK (slot). Exiting."
             echo "$(t FlashOk)"; pause; exit 0
             ;;
@@ -206,7 +233,7 @@ do_flash() {
             free_super_space "$CURRENT_SLOT" || return
             fb_flash flash "$(sys_part "$CURRENT_SLOT")" "$SYSTEM_IMG" || return
             [ "$IS_AB_DEVICE" = "yes" ] || fb erase cache || true
-            fb reboot
+            post_flash_reboot
             log "Flash OK (update). Exiting."
             echo "$(t FlashOk)"; pause; exit 0
             ;;
@@ -216,14 +243,14 @@ do_flash() {
             free_super_space "$CURRENT_SLOT" || return
             fb -w || true
             fb_flash flash "$(sys_part "$CURRENT_SLOT")" "$SYSTEM_IMG" || return
-            fb reboot
+            post_flash_reboot
             log "Flash OK (reset). Exiting."
             echo "$(t FlashOk)"; pause; exit 0
             ;;
         dirty)
             check_bootloader_unlocked || return
             fb_flash flash "$(sys_part "$CURRENT_SLOT")" "$SYSTEM_IMG" || return
-            fb reboot
+            post_flash_reboot
             log "Flash OK (dirty). Exiting."
             echo "$(t FlashOk)"; pause; exit 0
             ;;
@@ -263,7 +290,7 @@ while true; do
                esac
            done ;;
         4) while true; do show_service_menu; s="$MENU_CHOICE"; [ "$s" = "0" ] && break
-               case "$s" in 1) flash_gki_cores ;; 2) emergency_slot_fix ;; 3) sideload_recovery_zip ;; esac; pause
+               case "$s" in 1) flash_gki_cores ;; 2) emergency_slot_fix ;; 3) sideload_recovery_zip ;; 4) flash_custom_recovery ;; 5) flash_patched_lk ;; 6) apply_gsi_modem_fix ;; 7) show_device_guide ;; esac; pause
            done ;;
         *) pause ;;
     esac

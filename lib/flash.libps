@@ -47,24 +47,31 @@ function Invoke-FreeSuperSpace {
         if (-not (Confirm)) { return $false }
     }
 
-    if (-not (Invoke-VbmetaFlash)) { return $false }
+    if (-not (Invoke-VbmetaFlash $Slot)) { return $false }
 
     if (-not (Test-Userspace)) {
         Say (T 'RebootToFb') 'Cyan'
         Log (T 'NotInFbReboot')
         [void](Invoke-Fb -Tolerant 'reboot' 'fastboot')
         if (-not (Wait-Fastboot)) { return $false }
+        # delete/create-logical-partition require userspace fastbootd.
+        [void](Wait-FastbootUserspace 40)
     }
 
     Log "Deleting logical partitions (system/product/system_ext) in slots $Slot/$opp"
     if ($Script:IS_AB) {
         foreach ($s in @($Slot, $opp)) {
             foreach ($p in @('system','product','system_ext')) {
-                [void](Invoke-Fb 'delete-logical-partition' "${p}_${s}")
+                $pn = "${p}_${s}"
+                if (Test-ProtectedPartition $pn) {
+                    Say ((T 'ProtectedRefuse') -f $pn) 'Red'; LogErr "Refusing protected partition: $pn"; continue
+                }
+                [void](Invoke-Fb 'delete-logical-partition' $pn)
             }
         }
     } else {
         foreach ($p in @('system','product','system_ext')) {
+            if (Test-ProtectedPartition $p) { Say ((T 'ProtectedRefuse') -f $p) 'Red'; continue }
             [void](Invoke-Fb 'delete-logical-partition' $p)
         }
     }
@@ -78,6 +85,24 @@ function Invoke-FreeSuperSpace {
         return $false
     }
     Log "Partition $tpart recreated: $partSize bytes"
+
+    # INOI A75 layout (flashing guide section 3): recreate the opposite system
+    # and both slots' product/system_ext as 1 MiB placeholders so the mapper
+    # nodes and OTA/setup zero-size checks stay valid.
+    if ($Script:DEVICE_PROFILE -eq 'inoi-a75' -and $Script:IS_AB) {
+        Say (T 'SuperPlaceholders') 'Cyan'
+        foreach ($ph in @("system_$opp", "product_$Slot", "product_$opp", "system_ext_$Slot", "system_ext_$opp")) {
+            if (Test-ProtectedPartition $ph) {
+                Say ((T 'ProtectedRefuse') -f $ph) 'Red'; LogErr "Refusing protected partition: $ph"; continue
+            }
+            if (Invoke-Fb 'create-logical-partition' $ph '1048576') {
+                Log "Placeholder created: $ph (1 MiB)"
+            } else {
+                Say ((T 'SuperPlaceholderFail') -f $ph, 'create failed') 'Yellow'
+                LogWarn "Placeholder create failed: $ph"
+            }
+        }
+    }
     return $true
 }
 
@@ -103,27 +128,73 @@ function Confirm-Vbmeta {
     return $true
 }
 
+function Get-VbmetaPartName([string]$Base, [string]$Slot) {
+    if ($Script:IS_AB) {
+        $hs = Get-FastbootVar "has-slot:$Base"
+        if ($hs -eq 'yes') { return "${Base}_$Slot" }
+    }
+    return $Base
+}
+
+# Set vbmeta header flags byte (offset 123) to 0x03 on a temp copy.
+# Documented fallback for old fastboot builds failing with AVB_MAGIC errors.
+function Set-VbmetaFlagsPatch([string]$Src, [string]$Dst) {
+    try {
+        Copy-Item -LiteralPath $Src -Destination $Dst -Force
+        $bytes = [IO.File]::ReadAllBytes($Dst)
+        if ($bytes.Length -le 123) { return $false }
+        $bytes[123] = 3
+        [IO.File]::WriteAllBytes($Dst, $bytes)
+        return $true
+    } catch { LogWarn "vbmeta byte-patch failed: $_"; return $false }
+}
+
+function Invoke-VbmetaImage([string]$FileName, [string]$Base, [string]$Slot, [switch]$Optional) {
+    $path = Join-Path $Script:ROOT_DIR $FileName
+    if (-not (Test-Path -LiteralPath $path)) { return $true }  # absent optional image is not a failure
+    $part = Get-VbmetaPartName $Base $Slot
+    $state = Test-FastbootPartition $part
+    if ($Optional -and $state -eq 'absent') {
+        LogWarn "vbmeta partition $part absent; skipping optional $FileName"
+        Say "  skip (no such partition): $FileName -> $part" 'Yellow'
+        return $true
+    }
+    Say ((T 'VbFlashingPart') -f $FileName, $part) 'Cyan'
+    Log "vbmeta: $FileName -> $part (state=$state)"
+    if (Invoke-FbFlash '--disable-verity' '--disable-verification' 'flash' $part $path) { return $true }
+    # Byte-123 (flags=0x03) fallback is specific to old fastboot AVB_MAGIC errors.
+    $last = "$($Script:LAST_FB_OUTPUT)"
+    if ($last -notmatch 'AVB_MAGIC|Failed to find AVB|error reading AVB|AVB footer|AVB_IO') {
+        LogErr "vbmeta flash failed for $part (not an AVB_MAGIC error); no patch retry"
+        return $false
+    }
+    LogWarn "AVB_MAGIC failure for $part; trying byte-123 patched copy"
+    Say "  $(T 'VbPatchFallback')" 'Yellow'
+    $tmp = Join-Path $Script:ROOT_DIR (".vbmeta_patched_$Base.img")
+    try {
+        if ((Set-VbmetaFlagsPatch $path $tmp) -and
+            (Invoke-FbFlash '--disable-verity' '--disable-verification' 'flash' $part $tmp)) {
+            return $true
+        }
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+    return $false
+}
+
 function Invoke-VbmetaFlash {
+    param([string]$Slot = $Script:CURRENT_SLOT)
     if (-not $Script:VBMETA_PENDING) { return $true }
-    $vb = Join-Path $Script:ROOT_DIR 'vbmeta.img'
-    Log "Flashing vbmeta: $vb"
-    Say (T 'VbFlashing') 'Cyan'
-    if (-not (Invoke-FbFlash '--disable-verity' '--disable-verification' 'flash' 'vbmeta' $vb)) {
-        $Script:VBMETA_PENDING = $false
+    $failed = 0
+    if (-not (Invoke-VbmetaImage 'vbmeta.img'        'vbmeta'        $Slot)) { $failed++ }
+    if (-not (Invoke-VbmetaImage 'vbmeta_system.img' 'vbmeta_system' $Slot -Optional)) { $failed++ }
+    if (-not (Invoke-VbmetaImage 'vbmeta_vendor.img' 'vbmeta_vendor' $Slot -Optional)) { $failed++ }
+    $Script:VBMETA_PENDING = $false
+    if ($failed -gt 0) {
+        LogErr "vbmeta flash failures: $failed"
         return (Confirm (T 'VbContinueNo'))
     }
-    $vbs = Join-Path $Script:ROOT_DIR 'vbmeta_system.img'
-    if (Test-Path -LiteralPath $vbs) {
-        Log "Flashing vbmeta_system: $vbs"
-        Say (T 'VbFlashing') 'Cyan'
-        if (-not (Invoke-FbFlash '--disable-verity' '--disable-verification' 'flash' 'vbmeta_system' $vbs)) {
-            $Script:VBMETA_PENDING = $false
-            return (Confirm (T 'VbContinueNo'))
-        }
-        Log 'vbmeta_system flashed OK'
-    }
-    $Script:VBMETA_PENDING = $false
-    Log 'vbmeta flashed OK'
+    Log 'vbmeta flash sequence OK'
     return $true
 }
 
@@ -324,7 +395,7 @@ function Backup-CriticalPartitions {
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     Log "Partition backup target: $backupDir"
 
-    $parts = @('nvram','persist','modemst1','modemst2','fsg','fsc','misc','bluetooth','oem')
+    $parts = @('nvram','nvdata','nvcfg','persist','modemst1','modemst2','fsg','fsc','misc','bluetooth','oem','lk_a','lk_b','preloader_a','preloader_b')
     $meta  = @()
     $meta += "Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
     $meta += "Tool version: $($Script:TOOL_VERSION)"
@@ -440,7 +511,7 @@ function Sideload-RecoveryZip {
         }
         $zipFile = $null
         while ($true) {
-            $r = Read-Host -Prompt (T 'Input')
+            $r = Read-Prompt (T 'Input')
             if ($r -eq '0') { return }
             $n = 0
             if ([int]::TryParse($r, [ref]$n) -and $n -ge 1 -and $n -le $zips.Count) {
@@ -452,7 +523,7 @@ function Sideload-RecoveryZip {
 
         Log "Selected ZIP: $zipFile"
         Say (T 'SideloadReady') 'Yellow'
-        $ans = Read-Host
+        $ans = Read-Prompt '> '
         if ($ans -match '^(?i)reboot') {
             Log "Rebooting to sideload mode"
             Say (T 'SideloadReboot') 'Cyan'
@@ -582,4 +653,270 @@ function Restore-EmergencySlots {
     [void](Invoke-Fb 'reboot')
     Pause
     exit 0
+}
+
+# ==============================================================================
+# Post-flash reboot + device-specific Format Data guidance (INOI A75)
+# ==============================================================================
+function Invoke-PostFlashReboot {
+    if ($Script:DEVICE_PROFILE -eq 'inoi-a75') {
+        Say '--------------------------------------------------------' 'Cyan'
+        Say (T 'FormatDataSteps') 'Yellow'
+        if (Confirm (T 'FormatDataPrompt')) {
+            Say (T 'FormatDataReboot') 'Cyan'
+            Log 'Post-flash: rebooting to recovery for Format Data'
+            [void](Invoke-Fb -Tolerant 'reboot' 'recovery')
+            return
+        }
+        Say (T 'FormatDataSkip') 'Gray'
+        Log 'Post-flash: user skipped recovery Format Data'
+    }
+    [void](Invoke-Fb 'reboot')
+}
+
+# ==============================================================================
+# INOI A75 GSI modem/IMS optimization (port of INOI_A75_GSI_Fixes.txt).
+# Tuning is read-mostly; only package_cache is removed and phone app data reset.
+# ==============================================================================
+function Apply-GsiModemFix {
+    Clear-Host
+    Log '=== Apply-GsiModemFix ==='
+    Say (T 'GsiFixTitle') 'Cyan'
+    Say (T 'GsiFixInfo') 'Gray'
+    Say '--------------------------------------------------------' 'Cyan'
+
+    if (-not (Wait-Adb)) { Pause; return }
+
+    $idArgs = @(); if ($Script:Serial) { $idArgs += @('-s', $Script:Serial) }
+    $idArgs += @('shell', 'id')
+    $idOut = ''
+    try { $idOut = (& $Script:ADB_PATH @idArgs 2>$null | Out-String) } catch { }
+    if ($idOut -notmatch 'uid=0') {
+        LogErr "root required for GSI fix (id: $($idOut.Trim()))"
+        Say (T 'GsiFixRootWarn') 'Red'
+        Pause; return
+    }
+
+    if (-not (Confirm (T 'GsiFixConfirm'))) { Log 'GSI fix cancelled by user'; return }
+
+    # Each entry is one complete device-shell command. On this device adb shell
+    # is already root (KernelSU); commands stay identical to the published guide.
+    $cmds = @(
+        'setprop persist.radio.volte.disable 1',
+        'setprop persist.radio.imsregrequired 0',
+        'setprop persist.radio.ims_reg_required 0',
+        'setprop persist.sys.telephony.ims.disable 1',
+        'setprop persist.sys.phh.ims.caf false',
+        'setprop persist.sys.phh.ims.sec false',
+        'setprop persist.vendor.radio.ms_sat_cap 0',
+        'setprop persist.dbg.volte_avail_ovr 0',
+        'setprop persist.dbg.vt_avail_ovr 0',
+        'setprop persist.dbg.wfc_avail_ovr 0',
+        'settings put global volte_vt_enabled 0',
+        'settings put global wfc_ims_enabled 0',
+        'rm -rf /data/system/package_cache/*',
+        'pm clear com.android.phone'
+    )
+
+    Say ((T 'GsiFixRunning') -f $cmds.Count) 'Cyan'
+    $adbArgs = @(); if ($Script:Serial) { $adbArgs += @('-s', $Script:Serial) }
+    $fails = 0
+    foreach ($c in $cmds) {
+        Log "gsi-fix: $c"
+        try {
+            $null = ($null | & $Script:ADB_PATH @adbArgs shell $c 2>&1)
+            if ($LASTEXITCODE -ne 0) { LogWarn "gsi-fix rc=$LASTEXITCODE : $c"; $fails++ }
+        } catch { LogWarn "gsi-fix exception: $_"; $fails++ }
+    }
+
+    Say ((T 'GsiFixDone') -f $fails) 'Green'
+    Log "GSI fix finished failures=$fails"
+    if (Confirm (T 'GsiFixRebootPrompt')) {
+        Log 'GSI fix: rebooting device'
+        $null = ($null | & $Script:ADB_PATH @adbArgs reboot 2>&1)
+    }
+    Pause
+}
+
+# ==============================================================================
+# Offline device-specific flashing guide viewer
+# ==============================================================================
+function Show-DeviceGuide {
+    $candidates = @(
+        (Join-Path $Script:ROOT_DIR 'docs/INOI_A75_Elegance_Flashing_Guide.md'),
+        (Join-Path $Script:ROOT_DIR 'INOI_A75_Elegance_Flashing_Guide.md')
+    )
+    $f = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $f) {
+        Say ((T 'GuideMissing') -f 'INOI_A75_Elegance_Flashing_Guide.md') 'Red'
+        Pause; return
+    }
+    Say "==== $(T 'GuideTitle') ====" 'Cyan'
+    $usedPager = $false
+    if (-not [Console]::IsInputRedirected -and (Get-Command less -ErrorAction SilentlyContinue)) {
+        try { & less -R $f; $usedPager = $true } catch { $usedPager = $false }
+    }
+    if (-not $usedPager) { Get-Content -LiteralPath $f -Raw | Write-Host }
+    Pause
+}
+
+# ==============================================================================
+# v1.2.1 — Custom Recovery (GKI 2.0 -> vendor_boot) and patched LK (Fenrir)
+# ==============================================================================
+
+function Flash-CustomRecovery {
+    Clear-Host
+    Log '=== Flash-CustomRecovery ==='
+    Say (T 'RecoveryTitle') 'Cyan'
+    Say (T 'RecoveryGkiHint') 'Gray'
+    Say '--------------------------------------------------------' 'Cyan'
+
+    if (-not (Wait-Fastboot)) { Pause; return }
+    if ((Get-FastbootVar 'is-userspace') -eq 'yes') {
+        Log 'fastbootd detected; rebooting to bootloader for physical partition flash'
+        [void](Invoke-Fb -Tolerant 'reboot' 'bootloader')
+        if (-not (Wait-Fastboot)) { Pause; return }
+    }
+    if (-not (Test-BootloaderUnlocked)) { Pause; return }
+
+    $slot = Get-CurrentSlot
+    $hsVb = Get-FastbootVar 'has-slot:vendor_boot'
+    $hsRec = Get-FastbootVar 'has-slot:recovery'
+    $target = $null
+    if ($hsVb -eq 'yes') { $target = "vendor_boot_$slot" }
+    elseif ($hsRec -eq 'yes') { $target = "recovery_$slot" }
+    else {
+        $stVb = Test-FastbootPartition "vendor_boot_$slot"
+        $stRec = Test-FastbootPartition "recovery_$slot"
+        if ($stVb -eq 'present') { $target = "vendor_boot_$slot" }
+        elseif ($stRec -eq 'present') { $target = "recovery_$slot" }
+        else { Say (T 'RecoveryNoTarget') 'Red'; Pause; return }
+    }
+
+    $patterns = @('*recovery*.img', '*OFox*.img', '*TWRP*.img', '*OrangeFox*.img')
+    $files = @($patterns | ForEach-Object { Get-ChildItem -LiteralPath $Script:ROOT_DIR -Filter $_ -File -ErrorAction SilentlyContinue } | Sort-Object FullName -Unique)
+    $img = $null
+    if ($files.Count -eq 1) {
+        $img = $files[0].FullName; Say "Found: $img" 'Green'
+    } elseif ($files.Count -gt 1) {
+        Say (T 'RecoveryPick') 'Cyan'
+        for ($i = 0; $i -lt $files.Count; $i++) { Write-Host ("   {0}) {1}" -f ($i + 1), $files[$i].Name) }
+        while (-not $img) {
+            $r = Read-Prompt (T 'Input')
+            if ($r -eq '0') { return }
+            $n = 0
+            if ([int]::TryParse($r, [ref]$n) -and $n -ge 1 -and $n -le $files.Count) { $img = $files[$n - 1].FullName }
+            else { Say (T 'InvalidChoice') 'Yellow' }
+        }
+    } else {
+        $img = Select-BootImage -Mask '*.img' -Prompt (T 'RecoveryPick')
+        if (-not $img) { Pause; return }
+    }
+
+    Say ((T 'RecoveryTargetFmt') -f $target, $img) 'Cyan'
+    if (-not (Confirm (T 'RecoveryConfirm'))) { Log 'recovery flash cancelled'; return }
+    if (-not (Invoke-FbFlash 'flash' $target $img)) { Pause; return }
+    Log "Custom recovery flashed: $target <- $img"
+    if (Confirm (T 'RecoveryRebootPrompt')) { [void](Invoke-Fb -Tolerant 'reboot' 'recovery') }
+    Pause
+}
+
+# Raw dd dump of lk_a/lk_b over exec-out (no gzip). Returns $true on success.
+function Export-LkSlots([string]$Dir) {
+    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+    $adbArgs = @(); if ($Script:Serial) { $adbArgs += @('-s', $Script:Serial) }
+    foreach ($p in @('lk_a', 'lk_b')) {
+        $outFile = Join-Path $Dir "$p.bin"
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Script:ADB_PATH
+        $psi.Arguments = Format-Args ($adbArgs + @('exec-out', "dd if=/dev/block/by-name/$p bs=1M 2>/dev/null"))
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardInput = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        try { $proc.StandardInput.Close() } catch { }
+        $fs = [IO.File]::Create($outFile)
+        try { $proc.StandardOutput.BaseStream.CopyTo($fs) } finally { $fs.Close() }
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(60000)) { try { $proc.Kill() } catch { } }
+        try { $errTask.Wait(2000) } catch { }
+        $sz = 0; if (Test-Path -LiteralPath $outFile) { $sz = (Get-Item -LiteralPath $outFile).Length }
+        if ($proc.ExitCode -ne 0 -or $sz -lt 100000) {
+            LogErr "lk dump failed for $p rc=$($proc.ExitCode) size=$sz"
+            Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+            return $false
+        }
+        $sha = (Get-FileHash -LiteralPath $outFile -Algorithm SHA256).Hash.ToLower()
+        Say ((T 'LkDumpFmt') -f $p, $outFile, $sz, $sha) 'Gray'
+        Log "lk dump OK $p size=$sz sha=$sha"
+    }
+    return $true
+}
+
+function Flash-PatchedLk {
+    Clear-Host
+    Log '=== Flash-PatchedLk ==='
+    Say (T 'LkTitle') 'Cyan'
+    Say (T 'LkWarn') 'Yellow'
+    Say '--------------------------------------------------------' 'Cyan'
+
+    if (-not (Wait-Adb)) { Pause; return }
+    $adbBase = @(); if ($Script:Serial) { $adbBase += @('-s', $Script:Serial) }
+    $idOut = (& $Script:ADB_PATH @adbBase shell id 2>$null | Out-String)
+    if ($idOut -notmatch 'uid=0') { Say (T 'LkNeedAndroidRoot') 'Red'; Pause; return }
+
+    $slot = "$($null | & $Script:ADB_PATH @adbBase shell getprop ro.boot.slot_suffix 2>$null)".Trim().Trim('_')
+    if ($slot -notmatch '^[ab]$') { $slot = 'a' }
+
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $dir = Join-Path $Script:ROOT_DIR "backups/lk_${stamp}_$PID"
+    Say (T 'PartBackupInfo') 'Gray'
+    if (-not (Export-LkSlots $dir)) { Say (T 'LkDumpFail') 'Red'; Pause; return }
+
+    $patterns = @('*fenrir*.zip', '*fenrir*.bin', '*lk*.bin', '*lk*.img')
+    $files = @($patterns | ForEach-Object { Get-ChildItem -LiteralPath $Script:ROOT_DIR -Filter $_ -File -ErrorAction SilentlyContinue } | Sort-Object FullName -Unique)
+    $lk = $null
+    if ($files.Count -eq 1) { $lk = $files[0].FullName; Say "Found: $lk" 'Green' }
+    elseif ($files.Count -gt 1) {
+        Say (T 'LkPick') 'Cyan'
+        for ($i = 0; $i -lt $files.Count; $i++) { Write-Host ("   {0}) {1}" -f ($i + 1), $files[$i].Name) }
+        while (-not $lk) {
+            $r = Read-Prompt (T 'Input')
+            if ($r -eq '0') { return }
+            $n = 0
+            if ([int]::TryParse($r, [ref]$n) -and $n -ge 1 -and $n -le $files.Count) { $lk = $files[$n - 1].FullName }
+            else { Say (T 'InvalidChoice') 'Yellow' }
+        }
+    } else {
+        Say (T 'LkPick') 'Yellow'; Pause; return
+    }
+
+    if ($lk.ToLower().EndsWith('.zip')) {
+        $exdir = Join-Path $dir 'fenrir'
+        try {
+            Expand-Archive -LiteralPath $lk -DestinationPath $exdir -Force
+            $bin = Get-ChildItem -LiteralPath $exdir -Recurse -Include '*.bin', '*.img' -File | Select-Object -First 1
+            if ($bin) {
+                Say ((T 'LkZipExtractedFmt') -f $bin.Name, (Split-Path $lk -Leaf)) 'Gray'
+                $lk = $bin.FullName
+            } else { LogErr 'no image inside Fenrir zip'; Pause; return }
+        } catch { LogErr "extract failed: $_"; Pause; return }
+    }
+
+    if (-not (Confirm (T 'LkRebootBootPrompt'))) { Log 'lk flash cancelled before reboot'; return }
+    [void](Invoke-Adb 'reboot' 'bootloader')
+    if (-not (Wait-Fastboot)) { Pause; return }
+    if (-not (Test-BootloaderUnlocked)) { Pause; return }
+
+    $target = "lk_$slot"
+    $ans = Read-Prompt ((T 'LkSlotConfirmFmt') -f $target)
+    if ($ans -ne 'YES') { Log 'LK typed confirmation declined'; return }
+
+    if (-not (Invoke-FbFlash 'flash' $target $lk)) { Pause; return }
+    Say (T 'LkFlashOk') 'Green'
+    Log "Patched LK flashed to $target from $lk"
+    if (Confirm (T 'LkRebootPrompt')) { [void](Invoke-Fb 'reboot') }
+    Pause
 }

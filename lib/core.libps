@@ -42,9 +42,37 @@ function Pause() {
     Write-Host ''
 }
 
+# Prompted line reader with EOF handling. When stdin is closed/redirected and
+# exhausted, Read-Host returns $null; treating that as a clean exit prevents
+# the menu while-loop from hot-spinning and logging thousands of empty choices
+# (PowerShell counterpart of the bash read_prompt helper). Prompts already
+# contain their trailing colon/space, so they are written verbatim and Read-Host
+# is called without -Prompt (which would otherwise append a second colon).
+function Read-Prompt([string]$prompt) {
+    if ($prompt) {
+        if ($prompt[-1] -notmatch '\s') { $prompt += ' ' }
+        Write-Host -NoNewline $prompt
+    }
+    $line = $null
+    try { $line = Read-Host } catch { $line = $null }
+    if ($null -eq $line) {
+        Write-Host ''
+        Log 'stdin EOF at prompt; exiting'
+        exit 0
+    }
+    return $line.Trim()
+}
+
 function Confirm([string]$prompt = $null) {
     if (-not $prompt) { $prompt = T 'EnterConfirm' }
-    $r = Read-Host -Prompt $prompt
+    if ($prompt[-1] -notmatch '\s') { $prompt += ' ' }
+    Write-Host -NoNewline $prompt
+    $r = $null
+    try { $r = Read-Host } catch { $r = $null }
+    if ($null -eq $r) {
+        Log "Confirm '$prompt' -> EOF (treated as No)"
+        return $false
+    }
     $result = ($r -match '^[Yy]')
     Log "Confirm '$prompt' -> $result"
     return $result
@@ -68,7 +96,7 @@ if (-not [Environment]::Is64BitProcess) {
 $logDir = Join-Path $Script:ROOT_DIR 'logs'
 if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
-$Script:LOG = Join-Path $logDir "gsi-tool_${Script:TOOL_VERSION}_$ts.log"
+$Script:LOG = Join-Path $logDir "gsi-tool_${Script:TOOL_VERSION}_${ts}_$PID.log"
 Add-Content -LiteralPath $Script:LOG -Value "=== SESSION START $(Get-Date) ===" -Encoding UTF8
 Add-Content -LiteralPath $Script:LOG -Value "Version: $($Script:TOOL_VERSION)" -Encoding UTF8
 Add-Content -LiteralPath $Script:LOG -Value "Build:   $($Script:BUILD)" -Encoding UTF8
@@ -101,6 +129,11 @@ function Find-7Zip {
             $dll = Join-Path (Split-Path $p -Parent) '7z.dll'
             if (Test-Path -LiteralPath $dll) { $Script:SEVENZIP = $p; return $true }
         }
+    }
+    # PATH fallback: 7z.exe on Windows, native 7z/7zz/7za on Linux/macOS.
+    foreach ($name in @('7z.exe','7z','7zz','7za')) {
+        $c = Get-Command $name -ErrorAction SilentlyContinue
+        if ($c -and $c.Source) { $Script:SEVENZIP = $c.Source; return $true }
     }
     return $false
 }
@@ -292,6 +325,7 @@ function Invoke-Fb {
     $out = try { $outTask.Result } catch { '' }
     $err = try { $errTask.Result } catch { '' }
     $exitCode = $proc.ExitCode
+    $Script:LAST_FB_OUTPUT = "$out`n$err"
     try { $proc.Dispose() } catch { }
 
     if ($out) { LogRaw "  fb stdout: $($out.Trim())" }
@@ -374,14 +408,15 @@ function Get-AdbDevices {
     $cmdArgs = @()
     if ($Script:Serial) { $cmdArgs += @('-s', $Script:Serial) }
     $cmdArgs += 'devices'
-    return (& $Script:ADB_PATH @cmdArgs 2>$null)
+    # $null | closes the child stdin so adb cannot consume the menu input.
+    return (@($null | & $Script:ADB_PATH @cmdArgs 2>$null))
 }
 
 function Get-FastbootDevices {
     $cmdArgs = @()
     if ($Script:Serial) { $cmdArgs += @('-s', $Script:Serial) }
     $cmdArgs += 'devices'
-    return (& $Script:FASTBOOT_PATH @cmdArgs 2>$null)
+    return (@($null | & $Script:FASTBOOT_PATH @cmdArgs 2>$null))
 }
 
 function Wait-Adb {
@@ -427,9 +462,27 @@ function Get-FastbootVar([string]$name) {
     $cmdArgs = @()
     if ($Script:Serial) { $cmdArgs += @('-s', $Script:Serial) }
     $cmdArgs += @('getvar', $name)
-    $out = & $Script:FASTBOOT_PATH @cmdArgs 2>&1 | Out-String
+    $out = ($null | & $Script:FASTBOOT_PATH @cmdArgs 2>&1 | Out-String)
     if ($out -match "$name\s*:\s*([^\s\r\n]+)") { return $Matches[1].Trim() }
     return $null
+}
+
+function Test-FastbootPartition([string]$Name) {
+    $v = Get-FastbootVar "partition-type:$Name"
+    if (-not $v) { return 'unknown' }
+    if ("$v" -match 'FAILED') { return 'absent' }
+    return 'present'
+}
+
+function Wait-FastbootUserspace([int]$Timeout = 40) {
+    for ($i = 0; $i -lt $Timeout; $i++) {
+        if ((Get-FastbootVar 'is-userspace') -eq 'yes') {
+            Log 'fastbootd userspace confirmed'; return $true
+        }
+        Start-Sleep -Seconds 1
+    }
+    LogWarn "is-userspace did not become yes within ${Timeout}s"
+    return $false
 }
 
 function Get-CurrentSlot {
@@ -455,14 +508,70 @@ function Test-Userspace {
     return ($v -eq 'yes')
 }
 
+# ==============================================================================
+# Device profile detection (INOI A75 Elegance / MT6789, board k6789v1_64)
+# ==============================================================================
+if (-not $Script:DEVICE_PROFILE)  { $Script:DEVICE_PROFILE  = 'generic' }
+if (-not $Script:FB_PRODUCT)      { $Script:FB_PRODUCT      = '' }
+if (-not $Script:UNLOCK_OVERRIDE) { $Script:UNLOCK_OVERRIDE = $false }
+
+function Detect-DeviceProfile {
+    $model = ''; $device = ''; $product = ''
+    $dArgs = @(); if ($Script:Serial) { $dArgs += @('-s', $Script:Serial) }
+    try {
+        $adbLines = @(Get-AdbDevices)
+        $adbOnline = $adbLines | Select-Object -Skip 1 | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\s(device|recovery)$' } | Select-Object -First 1
+        if ($adbOnline) {
+            $model  = "$($null | & $Script:ADB_PATH @dArgs shell getprop ro.product.model 2>$null)".Trim()
+            $device = "$($null | & $Script:ADB_PATH @dArgs shell getprop ro.product.device 2>$null)".Trim()
+        }
+    } catch { }
+    try {
+        $fbLines = @(Get-FastbootDevices)
+        if (($fbLines -join "`n") -match 'fastbootd?') { $product = Get-FastbootVar 'product' }
+    } catch { }
+    $Script:FB_PRODUCT = $product
+    $hay = "$model $device $product"
+    if ($hay -match 'A75|k6789v1_64') { $Script:DEVICE_PROFILE = 'inoi-a75' } else { $Script:DEVICE_PROFILE = 'generic' }
+    Log "Device profile: $($Script:DEVICE_PROFILE) (model=$model device=$device product=$product)"
+    if ($Script:DEVICE_PROFILE -eq 'inoi-a75') { Say "  $(T 'ProfileA75')" 'Cyan' }
+    return $Script:DEVICE_PROFILE
+}
+
+# Partitions that must never be deleted/recreated by the super rebuild.
+function Test-ProtectedPartition([string]$Name) {
+    if (-not $Name) { return $false }
+    return ($Name -match '^(vendor|odm|system_dlkm|vbmeta|boot|init_boot|dtbo|lk|preloader|tee|modem|nvram|nvdata|persist)')
+}
+
 function Test-BootloaderUnlocked {
     Say (T 'CheckingBl') 'Cyan'
+    Detect-DeviceProfile | Out-Null
     $u = Get-FastbootVar 'unlocked'
     $s = Get-FastbootVar 'secure'
     $a = Get-FastbootVar 'get_unlock_ability'
-    Log "Bootloader: unlocked=$u secure=$s get_unlock_ability=$a"
+    Log "Bootloader: unlocked=$u secure=$s get_unlock_ability=$a profile=$($Script:DEVICE_PROFILE) force=$($Script:FORCE_UNLOCK) override=$($Script:UNLOCK_OVERRIDE)"
     if ($u -eq 'yes') { Say "  $((T 'BlUnlocked'))" 'Green'; Log "Bootloader UNLOCKED (unlocked=yes)"; return $true }
     if ($s -eq 'no')  { Say "  $((T 'BlUnlocked'))" 'Green'; Log "Bootloader UNLOCKED (secure=no)"; return $true }
+
+    if ($Script:FORCE_UNLOCK) {
+        Say "  $(T 'ForceUnlockActive')" 'Yellow'
+        LogWarn "Bootloader status gate BYPASSED via -ForceUnlock (u=$u s=$s a=$a)"
+        return $true
+    }
+
+    if ($Script:DEVICE_PROFILE -eq 'inoi-a75' -and -not $Script:UNLOCK_OVERRIDE) {
+        Say "  $(T 'UnlockSpoofWarn')" 'Yellow'
+        $ans = Read-Prompt (T 'UnlockOverridePrompt')
+        if ($ans -and $ans.Trim().ToLower() -eq 'yes') {
+            $Script:UNLOCK_OVERRIDE = $true
+            Say "  $(T 'UnlockOverrideOn')" 'Green'
+            LogWarn 'Bootloader status gate OVERRIDDEN interactively on spoofed-LK profile'
+            return $true
+        }
+        Log 'Unlock override declined by user'
+    }
+
     if ($a -eq '0')   { Say "  $((T 'BlOemDisabled'))" 'Red'; LogErr "OEM Unlock disabled"; return $false }
     Say "  $((T 'BlLocked'))" 'Red'
     LogErr "Bootloader LOCKED"
@@ -481,4 +590,4 @@ function _Ub-Adb([string[]]$a) { if ($Script:Serial) { & $Script:ADB_PATH -s $Sc
 function _Ub-Dur([int]$s) { "{0}m {1:D2}s" -f [math]::Floor($s/60), ($s%60) }
 function _Ub-Sz([long]$b) { if ($b -ge 1GB) { "{0:N2} GiB" -f ($b/1GB) } elseif ($b -ge 1MB) { "{0:N2} MiB" -f ($b/1MB) } elseif ($b -ge 1KB) { "{0:N2} KiB" -f ($b/1KB) } else { "$b B" } }
 function _Ub-Out([string]$m, [string]$ForegroundColor = "") { if ($ForegroundColor) { Write-Host $m -ForegroundColor $ForegroundColor } else { Write-Host $m }; LogRaw "$m" }
-function _Ub-Read([string]$p) { [Console]::Write($p); $ans = (Read-Host).Trim(); LogRaw "[INPUT] $p -> $ans"; return $ans }
+function _Ub-Read([string]$p) { $ans = Read-Prompt $p; LogRaw "[INPUT] $p -> $ans"; return $ans }

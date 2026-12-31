@@ -142,7 +142,7 @@ check_tool_versions() {
     # 7-Zip: optional on Linux. If present but version unparseable — not fatal.
     if command -v 7z >/dev/null 2>&1; then
         local sz_v
-        sz_v=$(7z </dev/null 2>&1 | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
+        sz_v=$(7z </dev/null 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
         if [ -z "$sz_v" ]; then
             echo "  7-Zip    : $(t VersionUnknown)  (optional on Linux)" >&2
             log "7-Zip present but version unparseable (optional on Linux)"
@@ -237,6 +237,32 @@ wait_for_fastboot() {
     return 1
 }
 
+# Query a fastboot partition type: present / absent / unknown.
+fastboot_partition_state() {
+    local part="$1" v
+    v=$(fb_getvar "partition-type:$part" 2>/dev/null || true)
+    case "$v" in
+        FAILED*|*FAILED*) echo "absent" ;;
+        "") echo "unknown" ;;
+        *) echo "present" ;;
+    esac
+}
+
+# Logical partition operations require userspace fastbootd (is-userspace=yes).
+wait_for_userspace() {
+    local tmo="${1:-40}" c=0 u
+    while [ "$c" -lt "$tmo" ]; do
+        u=$(fb_getvar is-userspace 2>/dev/null || true)
+        if [ "$u" = "yes" ]; then
+            log "fastbootd userspace confirmed"
+            return 0
+        fi
+        sleep 1; c=$((c+1))
+    done
+    log_warn "is-userspace did not become yes within ${tmo}s"
+    return 1
+}
+
 # ==============================================================================
 # Fastboot / ADB wrappers
 # ==============================================================================
@@ -287,8 +313,9 @@ fb_flash() {
     args+=("$@")
     log "fastboot (flash) ${*}"
     local out
-    out=$(timeout "$FLASH_TIMEOUT" fastboot "${args[@]}" 2>&1)
+    out=$(timeout "$FLASH_TIMEOUT" fastboot "${args[@]}" </dev/null 2>&1)
     local rc=$?
+    FB_LAST_OUT="$out"
     [ -n "$out" ] && log_raw "  fb: $out"
     if [ $rc -eq 124 ]; then
         log_err "fb_flash TIMEOUT after ${FLASH_TIMEOUT}s"
@@ -351,18 +378,86 @@ is_userspace() {
     [ "$v" = "yes" ]
 }
 
+# ==============================================================================
+# Device profile detection (INOI A75 Elegance / MT6789, board k6789v1_64)
+# ==============================================================================
+DEVICE_PROFILE="${DEVICE_PROFILE:-generic}"
+FB_PRODUCT="${FB_PRODUCT:-}"
+UNLOCK_OVERRIDE="${UNLOCK_OVERRIDE:-0}"
+
+detect_device_profile() {
+    local model="" device="" product=""
+    local adb_args=() fb_args=()
+    [ -n "$SERIAL" ] && { adb_args+=("-s" "$SERIAL"); fb_args+=("-s" "$SERIAL"); }
+
+    # Android-side identity (only when an adb device is actually online).
+    if adb "${adb_args[@]}" devices </dev/null 2>/dev/null | grep -qE '[[:space:]](device|recovery)$'; then
+        model=$(adb "${adb_args[@]}" shell getprop ro.product.model </dev/null 2>/dev/null | tr -d '\r')
+        device=$(adb "${adb_args[@]}" shell getprop ro.product.device </dev/null 2>/dev/null | tr -d '\r')
+    fi
+    # Fastboot-side identity (physical bootloader or userspace fastbootd).
+    if fastboot "${fb_args[@]}" devices </dev/null 2>/dev/null | grep -qE 'fastbootd?$'; then
+        product=$(fb_getvar product)
+    fi
+    FB_PRODUCT="$product"
+
+    local hay="${model} ${device} ${product}"
+    if [[ "$hay" =~ A75|k6789v1_64 ]]; then
+        DEVICE_PROFILE="inoi-a75"
+    else
+        DEVICE_PROFILE="generic"
+    fi
+    log "Device profile: $DEVICE_PROFILE (model=$model device=$device product=$product)"
+    if [ "$DEVICE_PROFILE" = "inoi-a75" ]; then
+        echo "  $(t ProfileA75)" >&2
+    fi
+}
+
+# Partitions that must never be deleted/recreated by the super rebuild.
+is_protected_logical() {
+    local name="${1:-}"
+    case "$name" in
+        vendor*|odm*|system_dlkm*|vbmeta*|boot*|init_boot*|dtbo*|lk*|preloader*|tee*|modem*|nvram*|nvdata*|persist*)
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 check_bootloader_unlocked() {
     echo "$(t CheckingBl)" >&2
+    detect_device_profile
     local u s a
     u=$(fb_getvar unlocked)
     s=$(fb_getvar secure)
     a=$(fb_getvar get_unlock_ability)
-    log "Bootloader: unlocked=$u secure=$s get_unlock_ability=$a"
+    log "Bootloader: unlocked=$u secure=$s get_unlock_ability=$a profile=$DEVICE_PROFILE force=${FORCE_UNLOCK:-no} override=$UNLOCK_OVERRIDE"
     if [ "$u" = "yes" ] || [ "$s" = "no" ]; then
         echo "  $(t BlUnlocked)" >&2
         log "Bootloader UNLOCKED"
         return 0
     fi
+
+    # Explicit CLI/automation override (loud and logged).
+    if [ "${FORCE_UNLOCK:-no}" = "yes" ]; then
+        echo "  $(t ForceUnlockActive)" >&2
+        log_warn "Bootloader status gate BYPASSED via -ForceUnlock (unlocked=$u secure=$s ability=$a)"
+        return 0
+    fi
+
+    # Known LK-spoofed device (patched lk/Fenrir): offer an explicit override.
+    if [ "$DEVICE_PROFILE" = "inoi-a75" ] && [ "$UNLOCK_OVERRIDE" != "1" ]; then
+        echo "  $(t UnlockSpoofWarn)" >&2
+        local ans
+        read_prompt "$(t UnlockOverridePrompt)" ans
+        if [ "${ans,,}" = "yes" ]; then
+            UNLOCK_OVERRIDE=1
+            echo "  $(t UnlockOverrideOn)" >&2
+            log_warn "Bootloader status gate OVERRIDDEN interactively on spoofed-LK profile"
+            return 0
+        fi
+        log "Unlock override declined by user"
+    fi
+
     if [ "$a" = "0" ]; then
         echo "  $(t BlOemDisabled)" >&2
         log_err "OEM Unlock disabled"

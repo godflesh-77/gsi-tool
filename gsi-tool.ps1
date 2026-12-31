@@ -13,6 +13,7 @@ param(
     [switch]$Version,
     [switch]$Help,
     [switch]$StrictVersions,
+    [switch]$ForceUnlock,
     [switch]$Admin,
     [string]$Serial
 )
@@ -46,7 +47,7 @@ if ($Admin -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.W
 # ==============================================================================
 # Configuration & Defaults
 # ==============================================================================
-$Script:TOOL_VERSION = '1.2.0'
+$Script:TOOL_VERSION = '1.2.1'
 
 $buildHash = $null
 if (Get-Command git -ErrorAction SilentlyContinue) {
@@ -74,6 +75,7 @@ $Script:LOG             = $null
 # ==============================================================================
 $Script:ROOT_DIR = $PSScriptRoot
 $Script:STRICT_VERSIONS = [bool]$StrictVersions
+$Script:FORCE_UNLOCK = [bool]$ForceUnlock
 foreach ($mod in @("i18n.libps", "core.libps", "images.libps", "flash.libps", "backup.libps", "recover.libps")) {
     $modPath = Join-Path $PSScriptRoot "lib/$mod"
     if (-not (Test-Path $modPath)) { Write-Host "FATAL: Missing module $modPath" -ForegroundColor Red; exit 1 }
@@ -93,21 +95,31 @@ function Show-DeviceInfo {
     $dArgs = @(); if ($Script:Serial) { $dArgs += @('-s', $Script:Serial) }
     Say '-- ADB --' 'Cyan'
     if ($Script:ADB_PATH) {
-        $adbOut = (& $Script:ADB_PATH @dArgs devices 2>$null) -join "`n"; Write-Host $adbOut
-        if ($adbOut -match '(device|recovery)') {
-            $m = ((& $Script:ADB_PATH @dArgs shell getprop ro.product.model 2>$null) -join "").Trim()
-            $v = ((& $Script:ADB_PATH @dArgs shell getprop ro.build.version.release 2>$null) -join "").Trim()
-            $b = ((& $Script:ADB_PATH @dArgs shell getprop ro.build.display.id 2>$null) -join "").Trim()
-            $su = ((& $Script:ADB_PATH @dArgs shell "su -c id 2>/dev/null || id" 2>$null) | Select-Object -First 1).Trim()
+        # Parse real state lines (skip the "List of devices attached" header:
+        # an unanchored match would treat the word "devices" as a device).
+        $adbLines = @(Get-AdbDevices)
+        $adbOut = ($adbLines -join "`n"); Write-Host $adbOut
+        $adbDev = $adbLines | Select-Object -Skip 1 | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\s(device|recovery)$' } | Select-Object -First 1
+        if ($adbDev) {
+            # $null | closes child stdin so adb shell cannot consume menu input.
+            $m  = "$($null | & $Script:ADB_PATH @dArgs shell getprop ro.product.model 2>$null)".Trim()
+            $v  = "$($null | & $Script:ADB_PATH @dArgs shell getprop ro.build.version.release 2>$null)".Trim()
+            $b  = "$($null | & $Script:ADB_PATH @dArgs shell getprop ro.build.display.id 2>$null)".Trim()
+            $fl = "$($null | & $Script:ADB_PATH @dArgs shell getprop ro.boot.flash.locked 2>$null)".Trim()
+            $vb = "$($null | & $Script:ADB_PATH @dArgs shell getprop ro.boot.verifiedbootstate 2>$null)".Trim()
+            $suRaw = "$($null | & $Script:ADB_PATH @dArgs shell "su -c id 2>/dev/null || id" 2>$null)"
+            $su = if ($suRaw.Trim()) { ($suRaw -split "`n")[0].Trim() } else { 'none' }
             Say "  Model   : $(if ($m) { $m } else { 'unknown' })"
             Say "  Android : $(if ($v) { $v } else { 'unknown' }) ($b)"
+            Say "  Flash locked: $(if ($fl) { $fl } else { 'n/a' })  Verified boot: $(if ($vb) { $vb } else { 'n/a' })"
             Say "  Shell/SU: $(if ($su) { $su } else { 'none' })"
-            Log "Device info (ADB): model=$m android=$v su=$su"
+            Log "Device info (ADB): model=$m android=$v flash.locked=$fl vboot=$vb su=$su"
         } else { Log "Device check (ADB): no devices" }
     } else { Say "  adb: $((T 'ToolMissing'))" 'Red' }
     Write-Host ""; Say '-- Fastboot --' 'Cyan'
     if ($Script:FASTBOOT_PATH) {
-        $fbOut = (& $Script:FASTBOOT_PATH @dArgs devices 2>$null) -join "`n"; Write-Host $fbOut
+        $fbLines = @(Get-FastbootDevices)
+        $fbOut = ($fbLines -join "`n"); Write-Host $fbOut
         if ($fbOut -match 'fastbootd?') {
             $p = Get-FastbootVar 'product'; $u = Get-FastbootVar 'unlocked'
             $sc = Get-FastbootVar 'slot-count'; $cs = Get-FastbootVar 'current-slot'; $us = Get-FastbootVar 'is-userspace'
@@ -115,6 +127,27 @@ function Show-DeviceInfo {
             Log "Device info (FB): product=$p unlocked=$u slots=$sc current=$cs userspace=$us"
         } else { Log "Device check (FB): no devices" }
     } else { Say "  fastboot: $((T 'ToolMissing'))" 'Red' }
+
+    # --- Storage / super layout diagnostics (strictly read-only) ---
+    if ($adbDev) {
+        Write-Host ""; Say "==== $(T 'DiagTitle') ====" 'Cyan'
+        Say (T 'DiagDf') 'Gray'
+        $null | & $Script:ADB_PATH @dArgs shell df -h 2>$null | ForEach-Object { Write-Host $_ }
+        Say (T 'DiagMapper') 'Gray'
+        $map = "$($null | & $Script:ADB_PATH @dArgs shell "ls -1 /dev/block/mapper 2>/dev/null | grep -E 'system|product|vendor|odm'" 2>$null)"
+        Write-Host (($map -replace "`r?`n", ' ').Trim())
+        if ($su -match 'uid=0') {
+            Say (T 'DiagSuper') 'Gray'
+            $lpFile = Join-Path (Split-Path $Script:LOG -Parent) ("super_layout_{0}_{1}.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $PID)
+            $lp = "$($null | & $Script:ADB_PATH @dArgs shell lpdump 2>$null)"
+            $lp | Set-Content -LiteralPath $lpFile -Encoding UTF8
+            Write-Host $lp
+            Say ((T 'DiagSavedFmt') -f $lpFile) 'Gray'
+        } else {
+            Say (T 'DiagNoLpdump') 'Yellow'
+        }
+    }
+    Detect-DeviceProfile | Out-Null
 }
 
 
@@ -127,31 +160,33 @@ function Show-MainMenu {
     Say "  1. $(T 'MenuCheckDev')"; Say "  2. $(T 'MenuBackup')"
     Say "  3. $(T 'MenuFlash')"; Say "  4. $(T 'MenuService')"; Say "  0. $(T 'Exit')"
     Say '========================================================' 'Cyan'
-    $c = (Read-Host -Prompt (T 'Input')).Trim(); Log "Main menu: choice=[$c]"; return $c
+    $c = Read-Prompt (T 'Input'); Log "Main menu: choice=[$c]"; return $c
 }
 function Show-BackupMenu {
     Clear-Host; Say "==== $(T 'MenuBackup') ====" 'Cyan'
     Say "  1. $(T 'UserBackupMenu')"; Say "  2. $(T 'UserRecoverMenu')"
     Say "  3. $(T 'Backing')"; Say "  4. $(T 'PartBackupMenu')"; Say "  0. $(T 'Back')"
-    $c = (Read-Host -Prompt (T 'Input')).Trim(); Log "Backup menu: choice=[$c]"; return $c
+    $c = Read-Prompt (T 'Input'); Log "Backup menu: choice=[$c]"; return $c
 }
 function Show-FlashEntryMenu {
     Clear-Host; Say "==== $(T 'FlashEntryTitle') ====" 'Cyan'
     Say "  1. $(T 'MenuFromAndroid')"; Say "  2. $(T 'MenuFromRecovery')"
     Say "  3. $(T 'MenuFromBoot')"; Say "  4. $(T 'MenuAlreadyFb')"; Say "  0. $(T 'Back')"
-    $c = (Read-Host -Prompt (T 'Input')).Trim(); Log "Flash entry menu: choice=[$c]"; return $c
+    $c = Read-Prompt (T 'Input'); Log "Flash entry menu: choice=[$c]"; return $c
 }
 function Show-ActionMenu {
     Clear-Host; Say "==== $(T 'MenuFlash') ====" 'Cyan'
     Say "  1. $(T 'ActionUpdate')"; Say "  2. $(T 'ActionReset')"; Say "  3. $(T 'ActionSlot')"
     Say "  4. $(T 'ActionSwitch')"; Say "  5. $(T 'ActionDirty')"; Say "  0. $(T 'Back')"
     Say '========================================================' 'Cyan'
-    $c = (Read-Host -Prompt (T 'Input')).Trim(); Log "Action menu: choice=[$c]"; return $c
+    $c = Read-Prompt (T 'Input'); Log "Action menu: choice=[$c]"; return $c
 }
 function Show-ServiceMenu {
     Clear-Host; Say "==== $(T 'MenuService') ====" 'Cyan'
-    Say "  1. $(T 'FlashingGki')"; Say "  2. $(T 'EmergencyFix')"; Say "  3. $(T 'SideloadMenu')"; Say "  0. $(T 'Back')"
-    $c = (Read-Host -Prompt (T 'Input')).Trim(); Log "Service menu: choice=[$c]"; return $c
+    Say "  1. $(T 'FlashingGki')"; Say "  2. $(T 'EmergencyFix')"; Say "  3. $(T 'SideloadMenu')"
+    Say "  4. $(T 'MenuRecovery')"; Say "  5. $(T 'MenuLk')"
+    Say "  6. $(T 'MenuGsiFix')"; Say "  7. $(T 'MenuGuide')"; Say "  0. $(T 'Back')"
+    $c = Read-Prompt (T 'Input'); Log "Service menu: choice=[$c]"; return $c
 }
 function Connect-Fastbootd {
     while ($true) {
@@ -175,13 +210,13 @@ function Do-Flash([string]$Mode) {
     $img = Resolve-SystemImage $img; if (-not $img) { LogErr "Resolve failed"; return }
     if ($Mode -eq 'dirty') {
         if (-not (Test-BootloaderUnlocked)) { return }
-        if (Invoke-FbFlash 'flash' (Get-SysPart $Script:CURRENT_SLOT) $img) { [void](Invoke-Fb 'reboot'); Say (T 'FlashOk') 'Green'; Pause; exit 0 }
+        if (Invoke-FbFlash 'flash' (Get-SysPart $Script:CURRENT_SLOT) $img) { Invoke-PostFlashReboot; Say (T 'FlashOk') 'Green'; Pause; exit 0 }
         return
     }
     $targetSlot = $Script:CURRENT_SLOT
     if ($Mode -eq 'slot') {
         while ($true) {
-            $sc = ((Read-Host -Prompt (T 'EnterSlot')).Trim().ToLower())
+            $sc = (Read-Prompt (T 'EnterSlot')).ToLower()
             if (-not $sc) { $sc = $Script:CURRENT_SLOT }
             if ($sc -match '^[ab]$') { $targetSlot = $sc; break }
             Say (T 'InvalidChoice') 'Yellow'
@@ -196,7 +231,7 @@ function Do-Flash([string]$Mode) {
     if ($Mode -eq 'slot' -and $Script:IS_AB) {
         if (-not (Invoke-Fb 'set_active' $targetSlot)) { Say (T 'SetActiveFail') 'Red'; Pause; return }
     }
-    [void](Invoke-Fb 'reboot'); Say (T 'FlashOk') 'Green'; Pause; exit 0
+    Invoke-PostFlashReboot; Say (T 'FlashOk') 'Green'; Pause; exit 0
 }
 
 
@@ -252,7 +287,7 @@ Pause
 '4' {
 while ($true) {
 $s = Show-ServiceMenu; if ($s -eq '0') { break }
-switch ($s) { '1' { Install-GkiKernels } '2' { Restore-EmergencySlots } '3' { Sideload-RecoveryZip } }
+switch ($s) { '1' { Install-GkiKernels } '2' { Restore-EmergencySlots } '3' { Sideload-RecoveryZip } '4' { Flash-CustomRecovery } '5' { Flash-PatchedLk } '6' { Apply-GsiModemFix } '7' { Show-DeviceGuide } }
 Pause
 }
 }

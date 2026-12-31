@@ -11,6 +11,7 @@
 FORCE_LANG=""
 SERIAL=""
 STRICT_VERSIONS="no"
+FORCE_UNLOCK="no"
 while [ $# -gt 0 ]; do
     opt="${1,,}"   # bash CLI flags are case-sensitive; match PowerShell's case-insensitivity
     case "$opt" in
@@ -18,8 +19,8 @@ while [ $# -gt 0 ]; do
         -help|--help|-h)
             echo "GSI Flash Tool $TOOL_VERSION"
             echo "Build: $BUILD"
-            echo "Usage: $0 [-Version] [-Help] [-Lang ru|en] [-Serial <id>] [-StrictVersions]"
-            echo "Long forms: --version --help --lang=ru --serial=<id> --strict-versions"
+            echo "Usage: $0 [-Version] [-Help] [-Lang ru|en] [-Serial <id>] [-StrictVersions] [-ForceUnlock]"
+            echo "Long forms: --version --help --lang=ru --serial=<id> --strict-versions --force-unlock"
             exit 0
             ;;
         -lang|--lang)
@@ -31,6 +32,7 @@ while [ $# -gt 0 ]; do
             SERIAL="$2"; shift 2 ;;
         --serial=*|-serial=*) SERIAL="${1#*=}"; shift ;;
         -strictversions|--strict-versions) STRICT_VERSIONS="yes"; shift ;;
+        -forceunlock|--force-unlock) FORCE_UNLOCK="yes"; shift ;;
         *) echo "Unknown option: $1 (try -Help)" >&2; exit 1 ;;
     esac
 done
@@ -169,7 +171,7 @@ MSG_EN[BackupNo7Zip]="Backup requires 7-Zip. Install 7-Zip 22.00+ and retry."
 
 MSG_EN[PartBackupMenu]="Backup critical partitions (nvram/persist/modemst)"
 MSG_EN[PartBackupTitle]="BACKUP CRITICAL PARTITIONS"
-MSG_EN[PartBackupInfo]="Reads nvram, persist, modemst1/2, fsg, fsc, misc, bluetooth, oem via dd + gzip."
+MSG_EN[PartBackupInfo]="Reads nvram/nvdata, persist, modemst1/2, lk_a/lk_b, preloader, fsg, fsc, misc, bluetooth, oem via dd + gzip (missing partitions are skipped)."
 MSG_EN[PartBackupRootWarn]="Root is required (adb shell id must return uid=0). Use recovery with adb root."
 MSG_EN[PartBackupNoRoot]="ERROR: root required. Cannot read raw partitions."
 MSG_EN[PartBackupNoPart]="Partition not found, skipping: %s"
@@ -304,7 +306,7 @@ MSG_RU[BackupNo7Zip]="Для бэкапа нужен 7-Zip. Установите
 
 MSG_RU[PartBackupMenu]="Бэкап критических разделов (nvram/persist/modemst)"
 MSG_RU[PartBackupTitle]="БЭКАП КРИТИЧЕСКИХ РАЗДЕЛОВ"
-MSG_RU[PartBackupInfo]="Читает nvram, persist, modemst1/2, fsg, fsc, misc, bluetooth, oem через dd + gzip."
+MSG_RU[PartBackupInfo]="Читает nvram/nvdata, persist, modemst1/2, lk_a/lk_b, preloader, fsg, fsc, misc, bluetooth, oem через dd + gzip (отсутствующие разделы пропускаются)."
 MSG_RU[PartBackupRootWarn]="Нужен root (adb shell id должен вернуть uid=0). Используйте recovery с adb root."
 MSG_RU[PartBackupNoRoot]="ОШИБКА: нужен root. Невозможно прочитать raw-разделы."
 MSG_RU[PartBackupNoPart]="Раздел не найден, пропуск: %s"
@@ -356,7 +358,7 @@ tf() {
 # Logging — stderr for live output, file for archive
 # ==============================================================================
 LOG_DIR="$SCRIPT_DIR/logs"; mkdir -p "$LOG_DIR"
-LOG="$LOG_DIR/gsi-tool_${TOOL_VERSION}_$(date +%Y%m%d_%H%M%S).log"
+LOG="$LOG_DIR/gsi-tool_${TOOL_VERSION}_$(date +%Y%m%d_%H%M%S)_$$.log"
 {
     echo "=== SESSION START $(date) ==="
     echo "Version: $TOOL_VERSION"
@@ -438,3 +440,135 @@ MSG_RU[UrRest]="[%s] >>> Восстановление (%d/%d): %s\n"
 MSG_RU[UrDone]="[%s] Готово! Восстановление завершено (время: %s)\n"
 MSG_EN[UbNoZstd]="ERROR: zstd is required for backup/restore (.tar.zst). Install zstd >= 1.0."
 MSG_RU[UbNoZstd]="ОШИБКА: для бэкапа/восстановления (.tar.zst) нужен zstd >= 1.0."
+
+# ==============================================================================
+# INOI A75 Elegance (MT6789 / k6789v1_64) device profile + post-1.2.0 additions
+# ==============================================================================
+MSG_EN[ProfileA75]="Device profile: INOI A75 Elegance / MT6789 (k6789v1_64) - device-specific vbmeta/super/unlock handling enabled."
+MSG_RU[ProfileA75]="Профиль устройства: INOI A75 Elegance / MT6789 (k6789v1_64) - включены особенности vbmeta/super/разблокировки."
+
+MSG_EN[UnlockSpoofWarn]="Fastboot reports the bootloader as LOCKED, but on INOI A75 a patched LK (Fenrir) can spoof the boot state while flashing stays allowed. If the device was really unlocked (fastboot flashing unlock / Orange State / patched LK), this gate can be overridden."
+MSG_RU[UnlockSpoofWarn]="Fastboot сообщает, что загрузчик ЗАБЛОКИРОВАН, но на INOI A75 патченный LK (Fenrir) может подменять boot state, оставляя прошивку разрешённой. Если устройство действительно разблокировано (fastboot flashing unlock / Orange State / патченный LK), проверку можно обойти."
+
+MSG_EN[UnlockOverridePrompt]="Override the locked-bootloader check and continue? Type YES to continue: "
+MSG_RU[UnlockOverridePrompt]="Обойти проверку блокировки загрузчика и продолжить? Введите YES для продолжения: "
+
+MSG_EN[UnlockOverrideOn]="Bootloader unlock check OVERRIDDEN by explicit user confirmation (this session only)."
+MSG_RU[UnlockOverrideOn]="Проверка блокировки загрузчика ОБОЙДЕНА по явному подтверждению пользователя (только текущая сессия)."
+
+MSG_EN[ForceUnlockActive]="Force-unlock mode active (-ForceUnlock): bootloader status gate skipped."
+MSG_RU[ForceUnlockActive]="Режим принудительной разблокировки (-ForceUnlock): проверка статуса загрузчика пропущена."
+
+MSG_EN[VbPatchFallback]="Standard vbmeta flash failed; applying the documented byte-123 flags patch (0x03) to a temporary copy and retrying..."
+MSG_RU[VbPatchFallback]="Обычная прошивка vbmeta не удалась; применяю документированный патч байта 123 (флаги 0x03) к временной копии и повторяю..."
+
+MSG_EN[VbFlashingPart]="Flashing %s -> %s"
+MSG_RU[VbFlashingPart]="Прошивка %s -> %s"
+
+MSG_EN[SuperPlaceholders]="Recreating 1 MiB placeholder logical partitions (INOI A75 layout: opposite system + product/system_ext of both slots)..."
+MSG_RU[SuperPlaceholders]="Пересоздание логических разделов-заглушек по 1 МиБ (раскладка INOI A75: system противоположного слота + product/system_ext обоих слотов)..."
+
+MSG_EN[SuperPlaceholderFail]="Placeholder %s was not created (%s); ignored (partition may be physical or absent)."
+MSG_RU[SuperPlaceholderFail]="Заглушка %s не создана (%s); пропускаю (раздел может быть физическим или отсутствовать)."
+
+MSG_EN[ProtectedRefuse]="Refusing to modify a protected partition: %s"
+MSG_RU[ProtectedRefuse]="Отказ изменять защищённый раздел: %s"
+
+MSG_EN[FormatDataPrompt]="After flashing a GSI on this device, Format Data in recovery is often required (FBE encryption). Reboot to recovery now?"
+MSG_RU[FormatDataPrompt]="После прошивки GSI на этом устройстве часто требуется Format Data в recovery (шифрование FBE). Перезагрузиться в recovery сейчас?"
+
+MSG_EN[FormatDataSteps]="In OrangeFox Recovery: Wipe -> Format Data -> type yes -> then Reboot -> System."
+MSG_RU[FormatDataSteps]="В OrangeFox Recovery: Wipe -> Format Data -> введите yes -> затем Reboot -> System."
+
+MSG_EN[FormatDataReboot]="Rebooting to recovery for Format Data..."
+MSG_RU[FormatDataReboot]="Перезагрузка в recovery для Format Data..."
+
+MSG_EN[FormatDataSkip]="Recovery reboot skipped. If the first boot loops, run Format Data manually in OrangeFox."
+MSG_RU[FormatDataSkip]="Перезагрузка в recovery пропущена. Если первый запуск зациклится, выполните Format Data вручную в OrangeFox."
+
+MSG_EN[MenuGsiFix]="Apply INOI A75 GSI modem/IMS fix (root)"
+MSG_RU[MenuGsiFix]="Применить GSI модем/IMS-фикс INOI A75 (root)"
+
+MSG_EN[GsiFixTitle]="INOI A75 GSI MODEM/IMS FIX"
+MSG_RU[GsiFixTitle]="INOI A75 GSI МОДЕМ/IMS-ФИКС"
+
+MSG_EN[GsiFixInfo]="Applies the documented MediaTek/IMS property set, disables VoLTE/VoWiFi framework toggles, clears /data/system/package_cache and resets com.android.phone. IMEI/NVRAM are NOT touched. A reboot is required afterwards."
+MSG_RU[GsiFixInfo]="Применяет проверенный набор свойств MediaTek/IMS, отключает программные переключатели VoLTE/VoWiFi, очищает /data/system/package_cache и сбрасывает com.android.phone. IMEI/NVRAM не затрагиваются. После требуется перезагрузка."
+
+MSG_EN[GsiFixConfirm]="Apply these changes to the connected device?"
+MSG_RU[GsiFixConfirm]="Применить эти изменения к подключённому устройству?"
+
+MSG_EN[GsiFixRootWarn]="Root (uid=0) is required for the GSI fix."
+MSG_RU[GsiFixRootWarn]="Для GSI-фикса нужен root (uid=0)."
+
+MSG_EN[GsiFixRunning]="Applying %d fix commands..."
+MSG_RU[GsiFixRunning]="Выполняю команды фикса (%d)..."
+
+MSG_EN[GsiFixDone]="GSI fix commands finished (failures: %d). Reboot the device to apply."
+MSG_RU[GsiFixDone]="Команды GSI-фикса выполнены (ошибок: %d). Перезагрузите устройство для применения."
+
+MSG_EN[GsiFixRebootPrompt]="Reboot the device now?"
+MSG_RU[GsiFixRebootPrompt]="Перезагрузить устройство сейчас?"
+
+MSG_EN[MenuGuide]="Offline flashing guide (INOI A75)"
+MSG_RU[MenuGuide]="Офлайн-шпаргалка по прошивке (INOI A75)"
+
+MSG_EN[GuideMissing]="Guide file not found: %s"
+MSG_RU[GuideMissing]="Файл шпаргалки не найден: %s"
+
+MSG_EN[GuideTitle]="INOI A75 Elegance - Flashing Guide (offline)"
+MSG_RU[GuideTitle]="INOI A75 Elegance - шпаргалка по прошивке (офлайн)"
+
+# --- v1.2.1: custom recovery, patched LK, storage diagnostics ---
+MSG_EN[MenuRecovery]="Flash custom Recovery (vendor_boot / recovery)"
+MSG_RU[MenuRecovery]="Прошить Custom Recovery (vendor_boot / recovery)"
+MSG_EN[RecoveryTitle]="CUSTOM RECOVERY FLASH"
+MSG_RU[RecoveryTitle]="ПРОШИВКА CUSTOM RECOVERY"
+MSG_EN[RecoveryGkiHint]="GKI 2.0 devices (Android 12+, e.g. INOI A75) have no standalone recovery partition: the recovery ramdisk lives in vendor_boot. The tool selects vendor_boot_<slot> when it exists."
+MSG_RU[RecoveryGkiHint]="На устройствах GKI 2.0 (Android 12+, например INOI A75) нет отдельного раздела recovery: ramdisk recovery находится в vendor_boot. Инструмент выбирает vendor_boot_<slot>, если он существует."
+MSG_EN[RecoveryPick]="Select the recovery image (OrangeFox / TWRP / recovery .img):"
+MSG_RU[RecoveryPick]="Выберите образ recovery (OrangeFox / TWRP / recovery .img):"
+MSG_EN[RecoveryTargetFmt]="Target partition: %s   image: %s"
+MSG_RU[RecoveryTargetFmt]="Целевой раздел: %s   образ: %s"
+MSG_EN[RecoveryConfirm]="Flash this recovery image now?"
+MSG_RU[RecoveryConfirm]="Прошить этот recovery-образ сейчас?"
+MSG_EN[RecoveryRebootPrompt]="Reboot into recovery now?"
+MSG_RU[RecoveryRebootPrompt]="Перезагрузиться в recovery сейчас?"
+MSG_EN[RecoveryNoTarget]="Could not determine the recovery partition; aborting."
+MSG_RU[RecoveryNoTarget]="Не удалось определить раздел recovery; отмена."
+MSG_EN[MenuLk]="Flash patched LK bootloader (Fenrir)"
+MSG_RU[MenuLk]="Прошить патченый LK (Fenrir)"
+MSG_EN[LkTitle]="PATCHED LK (FENRIR) FLASH"
+MSG_RU[LkTitle]="ПРОШИВКА ПАТЧЕНОГО LK (FENRIR)"
+MSG_EN[LkWarn]="DANGER: an LK image for the wrong firmware revision (V6/V7) or slot can hard-brick the device at Preloader level; recovery then requires SP Flash Tool. The tool first dumps lk_a/lk_b and flashes ONLY the active slot."
+MSG_RU[LkWarn]="ОПАСНО: образ LK от другой ревизии прошивки (V6/V7) или слота может окирпичить устройство на уровне Preloader; восстановление возможно только через SP Flash Tool. Инструмент сначала делает дамп lk_a/lk_b и шьёт ТОЛЬКО активный слот."
+MSG_EN[LkPick]="Select the PATCHED Fenrir lk file (.bin/.img or a Fenrir .zip):"
+MSG_RU[LkPick]="Выберите ПАТЧЕНЫЙ файл lk Fenrir (.bin/.img или .zip Fenrir):"
+MSG_EN[LkNeedAndroidRoot]="The LK dump requires Android booted with root (adb shell must return uid=0). Boot the system, connect ADB, then retry."
+MSG_RU[LkNeedAndroidRoot]="Для дампа LK нужен загруженный Android с root (adb shell должен вернуть uid=0). Загрузите систему, подключите ADB и повторите."
+MSG_EN[LkDumpFmt]="Dumped %s -> %s (%s bytes, sha256 %s)"
+MSG_RU[LkDumpFmt]="Дамп %s -> %s (%s байт, sha256 %s)"
+MSG_EN[LkDumpFail]="Mandatory lk_a/lk_b dump failed; refusing to flash LK."
+MSG_RU[LkDumpFail]="Обязательный дамп lk_a/lk_b не удался; прошивка LK запрещена."
+MSG_EN[LkRebootBootPrompt]="Dumps saved. Reboot to bootloader now to flash the patched LK?"
+MSG_RU[LkRebootBootPrompt]="Дампы сохранены. Перезагрузиться в bootloader для прошивки патченого LK?"
+MSG_EN[LkSlotConfirmFmt]="Type YES to flash the patched LK to %s (active slot). This is irreversible."
+MSG_RU[LkSlotConfirmFmt]="Введите YES для прошивки патченого LK в %s (активный слот). Это необратимо."
+MSG_EN[LkFlashOk]="Patched LK flashed OK."
+MSG_RU[LkFlashOk]="Патченый LK прошит успешно."
+MSG_EN[LkRebootPrompt]="Reboot the device now?"
+MSG_RU[LkRebootPrompt]="Перезагрузить устройство сейчас?"
+MSG_EN[LkZipExtractedFmt]="Extracted %s from %s"
+MSG_RU[LkZipExtractedFmt]="Извлечён %s из %s"
+MSG_EN[DiagTitle]="Storage / super layout diagnostics"
+MSG_RU[DiagTitle]="Диагностика хранилища и разметки super"
+MSG_EN[DiagDf]="--- df -h ---"
+MSG_RU[DiagDf]="--- df -h ---"
+MSG_EN[DiagMapper]="--- /dev/block/mapper (system/product/vendor/odm) ---"
+MSG_RU[DiagMapper]="--- /dev/block/mapper (system/product/vendor/odm) ---"
+MSG_EN[DiagSuper]="--- lpdump (super metadata) ---"
+MSG_RU[DiagSuper]="--- lpdump (метаданные super) ---"
+MSG_EN[DiagSavedFmt]="Full lpdump saved to: %s"
+MSG_RU[DiagSavedFmt]="Полный lpdump сохранён в: %s"
+MSG_EN[DiagNoLpdump]="lpdump unavailable or no root; super metadata skipped."
+MSG_RU[DiagNoLpdump]="lpdump недоступен или нет root; метаданные super пропущены."

@@ -63,3 +63,7 @@ desktop.ini
 /tmp/
 /temp/
 /scratch/
+
+# --- Local session reports & OpenCode exports (internal only, not published) ---
+/docs/open.md
+/gsi-tool-opencode-session-*.json

@@ -20,25 +20,79 @@ prepare_vbmeta() {
     return 0
 }
 
+# Resolve the real vbmeta partition name: A/B devices expose vbmeta_a/vbmeta_b
+# (and vbmeta_system_*); fall back to the slotless name when has-slot != yes.
+vbmeta_part_name() {
+    local base="$1" slot="${2:-$CURRENT_SLOT}" hs
+    if [ "${IS_AB_DEVICE:-yes}" = "yes" ]; then
+        hs=$(fb_getvar "has-slot:$base" 2>/dev/null || true)
+        if [ "$hs" = "yes" ]; then
+            echo "${base}_${slot}"
+            return 0
+        fi
+    fi
+    echo "$base"
+}
+
+# Set vbmeta header flags byte (offset 123) to 0x03 on a temp copy.
+# Documented fallback for old fastboot builds failing with AVB_MAGIC errors.
+vbmeta_patch_flags_copy() {
+    local src="$1" dst="$2"
+    cp -f "$src" "$dst" 2>/dev/null || return 1
+    printf '\003' | dd of="$dst" bs=1 seek=123 conv=notrunc status=none 2>/dev/null || return 1
+    return 0
+}
+
+# Flash one vbmeta image with --disable flags; on the documented AVB_MAGIC
+# failure retry once with a byte-123 patched copy. Optional images whose
+# partition is confirmed absent are skipped, not treated as fatal.
+flash_one_vbmeta() {
+    local file="$1" base="$2" slot="$3" optional="${4:-0}" part tmp state
+    part=$(vbmeta_part_name "$base" "$slot")
+    state=$(fastboot_partition_state "$part")
+    if [ "$state" = "absent" ] && [ "$optional" = "1" ]; then
+        log_warn "vbmeta partition $part absent; skipping optional $file"
+        echo "  skip (no such partition): $file -> $part" >&2
+        return 0
+    fi
+    tf VbFlashingPart "$file" "$part" >&2
+    log "vbmeta: $file -> $part (state=$state)"
+    if fb_flash --disable-verity --disable-verification flash "$part" "$file"; then
+        return 0
+    fi
+    # Byte-123 (flags=0x03) fallback is specific to old fastboot AVB_MAGIC errors.
+    if ! printf '%s' "${FB_LAST_OUT:-}" | grep -qiE 'AVB_MAGIC|Failed to find AVB|error reading AVB|AVB footer|AVB_IO'; then
+        log_err "vbmeta flash failed for $part (not an AVB_MAGIC error); no patch retry"
+        return 1
+    fi
+    log_warn "AVB_MAGIC failure for $part; trying byte-123 patched copy"
+    echo "  $(t VbPatchFallback)" >&2
+    tmp="./.vbmeta_patched_${base}.img"
+    if vbmeta_patch_flags_copy "$file" "$tmp" && \
+       fb_flash --disable-verity --disable-verification flash "$part" "$tmp"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
 flash_vbmeta() {
     [ "$VBMETA_PENDING" -eq 1 ] || return 0
-    log "Flashing vbmeta"
-    echo "$(t VbFlashing)" >&2
-    if ! fb_flash --disable-verity --disable-verification flash vbmeta vbmeta.img; then
-        VBMETA_PENDING=0
-        confirm "$(t VbContinueNo)"; return $?
-    fi
-    if [ -f "vbmeta_system.img" ]; then
-        log "Flashing vbmeta_system"
-        echo "$(t VbFlashing)" >&2
-        if ! fb_flash --disable-verity --disable-verification flash vbmeta_system vbmeta_system.img; then
-            VBMETA_PENDING=0
-            confirm "$(t VbContinueNo)"; return $?
-        fi
-        log "vbmeta_system flashed OK"
-    fi
+    local slot="${1:-$CURRENT_SLOT}"
+    local failed=0
+
+    [ -f "vbmeta.img" ]        && { flash_one_vbmeta "vbmeta.img"        "vbmeta"        "$slot" 0 || failed=$((failed+1)); }
+    [ -f "vbmeta_system.img" ] && { flash_one_vbmeta "vbmeta_system.img" "vbmeta_system" "$slot" 1 || failed=$((failed+1)); }
+    [ -f "vbmeta_vendor.img" ] && { flash_one_vbmeta "vbmeta_vendor.img" "vbmeta_vendor" "$slot" 1 || failed=$((failed+1)); }
+
     VBMETA_PENDING=0
-    log "vbmeta flashed OK"; return 0
+    if [ "$failed" -gt 0 ]; then
+        log_err "vbmeta flash failures: $failed"
+        confirm "$(t VbContinueNo)" || return 1
+    fi
+    log "vbmeta flash sequence finished (failures=$failed)"
+    return 0
 }
 
 # ==============================================================================
@@ -85,13 +139,15 @@ free_super_space() {
         confirm || return 1
     fi
 
-    flash_vbmeta || return 1
+    flash_vbmeta "$slot" || return 1
 
     if ! is_userspace; then
         echo "$(t RebootToFb)" >&2
         log "$(t NotInFbReboot)"
         fb_tolerant reboot fastboot || true
         wait_for_fastboot || return 1
+        # delete/create-logical-partition require userspace fastbootd.
+        wait_for_userspace 40 || log_warn "continuing without confirmed fastbootd"
     fi
 
     # --- critical section: Ctrl+C refused from here until create finishes ---
@@ -100,7 +156,13 @@ free_super_space() {
     if [ "$IS_AB_DEVICE" = "yes" ]; then
         for s in "$slot" "$opp"; do
             for p in system product system_ext; do
-                fb delete-logical-partition "${p}_${s}" || true
+                pn="${p}_${s}"
+                if is_protected_logical "$pn"; then
+                    tf ProtectedRefuse "$pn" >&2
+                    log_err "Refusing protected partition: $pn"
+                    continue
+                fi
+                fb delete-logical-partition "$pn" || true
             done
         done
     else
@@ -118,8 +180,30 @@ free_super_space() {
         echo "$(t CreateFailed2)" >&2
         return 1
     fi
-    IN_CRITICAL=0
     log "Partition $tpart recreated: $part bytes"
+
+    # INOI A75 layout (flashing guide section 3): the opposite system and the
+    # product/system_ext partitions were deleted above; recreate them as 1 MiB
+    # placeholders so /dev/block/mapper/system_b and OTA/setup size checks work.
+    if [ "$DEVICE_PROFILE" = "inoi-a75" ] && [ "$IS_AB_DEVICE" = "yes" ]; then
+        echo "$(t SuperPlaceholders)" >&2
+        local ph
+        for ph in "system_${opp}" "product_${slot}" "product_${opp}" "system_ext_${slot}" "system_ext_${opp}"; do
+            if is_protected_logical "$ph"; then
+                tf ProtectedRefuse "$ph" >&2
+                log_err "Refusing protected partition: $ph"
+                continue
+            fi
+            if fb create-logical-partition "$ph" 1048576; then
+                log "Placeholder created: $ph (1 MiB)"
+            else
+                tf SuperPlaceholderFail "$ph" "create failed" >&2
+                log_warn "Placeholder create failed: $ph"
+            fi
+        done
+    fi
+
+    IN_CRITICAL=0
     return 0
 }
 
@@ -273,7 +357,7 @@ backup_critical_partitions() {
     mkdir -p "$bdir"
     log "Partition backup target: $bdir"
 
-    local parts=(nvram persist modemst1 modemst2 fsg fsc misc bluetooth oem)
+    local parts=(nvram nvdata nvcfg persist modemst1 modemst2 fsg fsc misc bluetooth oem lk_a lk_b preloader_a preloader_b)
     local meta="$bdir/metadata.txt"
     {
         echo "Generated: $(date '+%Y-%m-%d %H:%M:%S')"
@@ -473,6 +557,290 @@ emergency_slot_fix() {
     log "Dual-slot restore OK"
     fb reboot
     exit 0
+}
+
+# ==============================================================================
+# Post-flash reboot + device-specific Format Data guidance (INOI A75)
+# ==============================================================================
+post_flash_reboot() {
+    if [ "${DEVICE_PROFILE:-generic}" = "inoi-a75" ]; then
+        echo "--------------------------------------------------------" >&2
+        echo "$(t FormatDataSteps)" >&2
+        if confirm "$(t FormatDataPrompt)"; then
+            echo "$(t FormatDataReboot)" >&2
+            log "Post-flash: rebooting to recovery for Format Data"
+            fb_tolerant reboot recovery || true
+            return 0
+        fi
+        echo "$(t FormatDataSkip)" >&2
+        log "Post-flash: user skipped recovery Format Data"
+    fi
+    fb reboot
+}
+
+# ==============================================================================
+# INOI A75 GSI modem/IMS optimization (port of INOI_A75_GSI_Fixes.txt).
+# Tuning is read-mostly; only package_cache is removed and phone app data reset.
+# ==============================================================================
+apply_gsi_modem_fix() {
+    clear
+    log "=== apply_gsi_modem_fix ==="
+    echo "$(t GsiFixTitle)" >&2
+    echo "$(t GsiFixInfo)" >&2
+    echo "--------------------------------------------------------" >&2
+
+    wait_for_adb || { pause; return 1; }
+
+    local id_out id_args=()
+    [ -n "$SERIAL" ] && id_args+=("-s" "$SERIAL")
+    id_args+=("shell" "id")
+    id_out=$(adb "${id_args[@]}" </dev/null 2>/dev/null || true)
+    if [[ "$id_out" != *"uid=0"* ]]; then
+        log_err "root required for GSI fix (id: $id_out)"
+        echo "$(t GsiFixRootWarn)" >&2
+        pause; return 1
+    fi
+
+    confirm "$(t GsiFixConfirm)" || { log "GSI fix cancelled by user"; return 0; }
+
+    # Each entry is one complete device-shell command. On this device adb shell
+    # is already root (KernelSU); commands stay identical to the published guide.
+    local -a cmds=(
+        'setprop persist.radio.volte.disable 1'
+        'setprop persist.radio.imsregrequired 0'
+        'setprop persist.radio.ims_reg_required 0'
+        'setprop persist.sys.telephony.ims.disable 1'
+        'setprop persist.sys.phh.ims.caf false'
+        'setprop persist.sys.phh.ims.sec false'
+        'setprop persist.vendor.radio.ms_sat_cap 0'
+        'setprop persist.dbg.volte_avail_ovr 0'
+        'setprop persist.dbg.vt_avail_ovr 0'
+        'setprop persist.dbg.wfc_avail_ovr 0'
+        'settings put global volte_vt_enabled 0'
+        'settings put global wfc_ims_enabled 0'
+        'rm -rf /data/system/package_cache/*'
+        'pm clear com.android.phone'
+    )
+
+    tf GsiFixRunning "${#cmds[@]}" >&2
+    local fails=0 c
+    local adb_args=()
+    [ -n "$SERIAL" ] && adb_args+=("-s" "$SERIAL")
+    for c in "${cmds[@]}"; do
+        log "gsi-fix: $c"
+        if adb "${adb_args[@]}" shell "$c" </dev/null >/dev/null 2>>"$LOG"; then
+            :
+        else
+            # pm clear may return non-zero on some builds even when successful.
+            log_warn "gsi-fix command rc!=0: $c"
+            fails=$((fails+1))
+        fi
+    done
+
+    tf GsiFixDone "$fails" >&2
+    log "GSI fix finished, failures=$fails"
+    if confirm "$(t GsiFixRebootPrompt)"; then
+        log "GSI fix: rebooting device"
+        adb "${adb_args[@]}" reboot </dev/null >/dev/null 2>&1 || true
+    fi
+    pause
+}
+
+# ==============================================================================
+# Offline device-specific flashing guide viewer
+# ==============================================================================
+show_device_guide() {
+    local f="" c
+    local candidates=(
+        "$SCRIPT_DIR/docs/INOI_A75_Elegance_Flashing_Guide.md"
+        "$SCRIPT_DIR/INOI_A75_Elegance_Flashing_Guide.md"
+    )
+    for c in "${candidates[@]}"; do
+        [ -f "$c" ] && { f="$c"; break; }
+    done
+    if [ -z "$f" ]; then
+        tf GuideMissing "INOI_A75_Elegance_Flashing_Guide.md" >&2
+        pause; return 1
+    fi
+    echo "==== $(t GuideTitle) ====" >&2
+    if [ -t 0 ] && command -v less >/dev/null 2>&1; then
+        less -R "$f"
+    else
+        cat "$f"
+    fi
+    pause
+}
+
+# ==============================================================================
+# v1.2.1 — Custom Recovery (GKI 2.0 -> vendor_boot) and patched LK (Fenrir)
+# ==============================================================================
+
+# Pick a file from several glob patterns. Sets SELECTED_FILE.
+# rc: 0 selected, 1 user cancel, 2 no candidates.
+pick_file_globs() {
+    local prompt="$1"; shift
+    local -a files=()
+    local pat f
+    shopt -s nullglob
+    for pat in "$@"; do
+        for f in $pat; do files+=("$f"); done
+    done
+    shopt -u nullglob
+    if [ "${#files[@]}" -eq 0 ]; then return 2; fi
+    if [ "${#files[@]}" -eq 1 ]; then SELECTED_FILE="${files[0]}"; echo "Found: $SELECTED_FILE" >&2; return 0; fi
+    echo "$prompt" >&2
+    local c=1 choice
+    for f in "${files[@]}"; do echo "   $c) $f" >&2; c=$((c+1)); done
+    while true; do
+        read_prompt "$(t Input)" choice
+        choice=$(sanitize_choice "$choice")
+        [ "$choice" = "0" ] && return 1
+        if [ -n "$choice" ] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#files[@]}" ]; then
+            SELECTED_FILE="${files[$((choice-1))]}"; return 0
+        fi
+        echo "$(t InvalidChoice)" >&2
+    done
+}
+
+flash_custom_recovery() {
+    clear
+    log "=== flash_custom_recovery ==="
+    echo "$(t RecoveryTitle)" >&2
+    echo "$(t RecoveryGkiHint)" >&2
+    echo "--------------------------------------------------------" >&2
+
+    wait_for_fastboot || { pause; return 1; }
+    # vendor_boot/recovery are physical partitions: prefer the bootloader.
+    if [ "$(fb_getvar is-userspace 2>/dev/null)" = "yes" ]; then
+        log "fastbootd detected; rebooting to bootloader for physical partition flash"
+        fb_tolerant reboot bootloader || true
+        wait_for_fastboot || { pause; return 1; }
+    fi
+    check_bootloader_unlocked || { pause; return 1; }
+
+    local slot target hs_vb hs_rec st_vb st_rec
+    slot=$(get_current_slot)
+    hs_vb=$(fb_getvar has-slot:vendor_boot 2>/dev/null)
+    hs_rec=$(fb_getvar has-slot:recovery 2>/dev/null)
+    if [ "$hs_vb" = "yes" ]; then
+        target="vendor_boot_$slot"
+    elif [ "$hs_rec" = "yes" ]; then
+        target="recovery_$slot"
+    else
+        st_vb=$(fastboot_partition_state "vendor_boot_$slot")
+        st_rec=$(fastboot_partition_state "recovery_$slot")
+        if [ "$st_vb" = "present" ]; then target="vendor_boot_$slot"
+        elif [ "$st_rec" = "present" ]; then target="recovery_$slot"
+        else echo "$(t RecoveryNoTarget)" >&2; pause; return 1; fi
+    fi
+
+    local rc=0 img
+    pick_file_globs "$(t RecoveryPick)" '*[Rr]ecovery*.img' '*OFox*.img' '*TWRP*.img' '*OrangeFox*.img' || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        interactive_file_select "*.img" "$(t RecoveryPick)" || { pause; return 1; }
+    elif [ "$rc" -eq 1 ]; then
+        return 0
+    fi
+    img="$SELECTED_FILE"
+
+    tf RecoveryTargetFmt "$target" "$img" >&2
+    confirm "$(t RecoveryConfirm)" || { log "recovery flash cancelled"; return 0; }
+    fb_flash flash "$target" "$img" || { pause; return 1; }
+    log "Custom recovery flashed: $target <- $img"
+    if confirm "$(t RecoveryRebootPrompt)"; then
+        fb_tolerant reboot recovery || true
+    fi
+    pause
+}
+
+# Raw dd dump of lk_a/lk_b over exec-out. Sets LK_DUMP_DIR.
+lk_dump_slots() {
+    local stamp dir p out sz sha
+    stamp=$(date +%Y%m%d_%H%M%S)
+    dir="$SCRIPT_DIR/backups/lk_${stamp}_$$"
+    mkdir -p "$dir" || return 1
+    local -a da=(); [ -n "$SERIAL" ] && da+=(-s "$SERIAL")
+    for p in lk_a lk_b; do
+        out="$dir/$p.bin"
+        adb "${da[@]}" exec-out "dd if=/dev/block/by-name/$p bs=1M 2>/dev/null" </dev/null > "$out" 2>>"$LOG"
+        sz=$(stat -c%s "$out" 2>/dev/null || echo 0)
+        if [ "$sz" -lt 100000 ]; then
+            log_err "lk dump too small ($sz) for $p"
+            rm -f "$out"; return 1
+        fi
+        sha=$(sha256sum "$out" | awk '{print $1}')
+        tf LkDumpFmt "$p" "$out" "$sz" "$sha" >&2
+        log "lk dump OK $p size=$sz sha=$sha"
+    done
+    LK_DUMP_DIR="$dir"
+    return 0
+}
+
+flash_patched_lk() {
+    clear
+    log "=== flash_patched_lk ==="
+    echo "$(t LkTitle)" >&2
+    echo "$(t LkWarn)" >&2
+    echo "--------------------------------------------------------" >&2
+
+    wait_for_adb || { pause; return 1; }
+    local -a da=(); [ -n "$SERIAL" ] && da+=(-s "$SERIAL")
+    local id_out
+    id_out=$(adb "${da[@]}" shell id </dev/null 2>/dev/null || true)
+    if [[ "$id_out" != *"uid=0"* ]]; then
+        echo "$(t LkNeedAndroidRoot)" >&2
+        pause; return 1
+    fi
+
+    local slot
+    slot=$(adb "${da[@]}" shell getprop ro.boot.slot_suffix </dev/null 2>/dev/null | tr -d '\r _')
+    [[ "$slot" =~ ^[ab]$ ]] || slot="a"
+
+    echo "$(t PartBackupInfo)" >&2
+    lk_dump_slots || { echo "$(t LkDumpFail)" >&2; pause; return 1; }
+
+    local rc=0 lk_file
+    pick_file_globs "$(t LkPick)" '*fenrir*.zip' '*fenrir*.bin' '*lk*.bin' '*lk*.img' || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        [ "$rc" -eq 2 ] && echo "$(t LkPick)" >&2
+        return 0
+    fi
+    lk_file="$SELECTED_FILE"
+
+    # Fenrir is distributed as a zip with a single raw .bin inside.
+    case "$lk_file" in
+        *.zip)
+            local exdir="$LK_DUMP_DIR/fenrir"
+            mkdir -p "$exdir"
+            if unzip -o -j "$lk_file" '*.bin' '*.img' -d "$exdir" >/dev/null 2>&1; then
+                local extracted
+                extracted=$(find "$exdir" -type f \( -name '*.bin' -o -name '*.img' \) | head -1)
+                if [ -n "$extracted" ]; then
+                    tf LkZipExtractedFmt "$(basename "$extracted")" "$(basename "$lk_file")" >&2
+                    lk_file="$extracted"
+                fi
+            fi
+            if [[ "$lk_file" == *.zip ]]; then log_err "no image inside $lk_file"; pause; return 1; fi
+            ;;
+    esac
+
+    confirm "$(t LkRebootBootPrompt)" || { log "lk flash cancelled before reboot"; return 0; }
+    adb "${da[@]}" reboot bootloader </dev/null >/dev/null 2>&1 || true
+    wait_for_fastboot || { pause; return 1; }
+    check_bootloader_unlocked || { pause; return 1; }
+
+    local target="lk_$slot" ans
+    read_prompt "$(tf LkSlotConfirmFmt "$target")" ans
+    if [ "$ans" != "YES" ]; then
+        log "LK typed confirmation declined"
+        return 0
+    fi
+
+    fb_flash flash "$target" "$lk_file" || { pause; return 1; }
+    echo "$(t LkFlashOk)" >&2
+    log "Patched LK flashed to $target from $lk_file"
+    if confirm "$(t LkRebootPrompt)"; then fb reboot; fi
+    pause
 }
 
 # ==============================================================================

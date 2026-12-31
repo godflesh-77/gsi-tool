@@ -8,6 +8,38 @@ Versioning: [SemVer](https://semver.org/).
 
 _(nothing yet)_
 
+## [1.2.1] — 2026-12-31
+
+Point release: INOI A75 Elegance (MT6789) flashing support, safer super/vbmeta handling, and split platform archives.
+
+### Added
+- **INOI A75 Elegance / MT6789 (`k6789v1_64`) device profile** with automatic detection over ADB/Fastboot and device-specific messaging.
+- **Custom Recovery menu item (Service → 4):** auto-selects `vendor_boot_<slot>` on GKI 2.0 devices (no standalone `recovery` partition), falls back to `recovery_<slot>`/`recovery`, with an image picker and a reboot-to-recovery prompt.
+- **Patched LK (Fenrir) menu item (Service → 5):** mandatory read-only `lk_a`/`lk_b` raw dump with SHA-256 before any flash, active-slot-only target (`lk_<slot>`), typed `YES` confirmation, and automatic extraction of the Fenrir `.bin` from its release `.zip`.
+- **Storage/super diagnostics in Device Info:** `df -h`, `/dev/block/mapper` entries, and full `lpdump` super metadata (root), saved to `logs/super_layout_*.txt`.
+- **INOI A75 offline flashing guide** available from Service menu → 7 and shipped in `docs/`.
+- **INOI A75 GSI modem/IMS fix action** (Service → 6): the documented `setprop`/`settings`/`pm clear` sequence with root check and optional reboot.
+- **Post-flash Format Data guidance** for A75: after a successful GSI flash the tool offers `fastboot reboot recovery` and shows the OrangeFox Wipe → Format Data steps.
+- **Split release archives:** `gsi-tool-<ver>.zip` (full), `gsi-tool-<ver>-linux.zip`, `gsi-tool-<ver>-windows.zip`, each with the relevant modules and docs.
+
+### Changed
+- **Super rebuild creates 1 MiB placeholder logical partitions** for the opposite `system_<slot>` and both slots' `product`/`system_ext` after deletion (INOI A75 layout), keeping `/dev/block/mapper/system_b` and OTA/setup size checks valid.
+- **Fastbootd-aware super rebuild:** waits for `is-userspace=yes` after `fastboot reboot fastboot` before logical partition operations.
+- **Slot-aware vbmeta flashing:** targets `vbmeta_<slot>` (and `vbmeta_system`/`vbmeta_vendor` when present); optional vbmeta images whose partition does not exist are skipped.
+- **Byte-123 vbmeta patch fallback (`0x03`) is applied only on the documented `AVB_MAGIC` fastboot error**, using a temporary patched copy.
+- **Critical partition backup extended for MediaTek:** `lk_a`, `lk_b`, `preloader_a/b`, `nvdata`, `nvcfg` added to the read-only `dd` list (missing partitions are skipped).
+- **Log filenames include the process PID**, so rapid consecutive runs no longer share one log file.
+
+### Fixed
+- **PowerShell EOF/closed-stdin hot loop:** all menu/selection/SHA/sideload/backup prompts now use an EOF-safe `Read-Prompt` (counterpart of bash `read_prompt`); EOF at a yes/no prompt is treated as “No”.
+- **PowerShell Device Info false device match:** the `List of devices attached` header no longer matches the device regex; fixed the null `.Trim()` error when no device is present, and direct `adb`/`fastboot` calls now have stdin closed.
+- **PowerShell on Linux/macOS detects native 7-Zip** (`7z`/`7zz`/`7za` on `PATH`) instead of only `7z.exe`/Program Files.
+- **Bash 7-Zip version detection** for newer releases (e.g. 26.x) that print a leading blank line.
+
+### Safety
+- **Protected partition guard:** `vendor*`, `odm*`, `system_dlkm*`, `vbmeta*`, `boot*`, `lk*`, `preloader*`, modem/NVRAM partitions can never be passed to `delete/create-logical-partition` by the super rebuild.
+- **Bootloader status override:** devices with a patched LK (Fenrir) that report `unlocked: no` / `verifiedbootstate=green` while allowing flashes can proceed via an explicit typed confirmation or the new `-ForceUnlock` CLI flag (all overrides are logged).
+
 ## [1.2.0] — 2026-12-31
 
 - **Architectural refactor & cross-platform user backup/restore.** Monolithic scripts split into `lib/` modules; interactive app/settings/Wi-Fi/contacts/modules/sdcard backup and restore integrated on both platforms.

@@ -152,7 +152,7 @@ function Select-SystemImage {
         Write-Host ("   {0}) {1}{2}" -f ($i+1), $sys[$i].Name, $mark)
     }
     while ($true) {
-        $r = Read-Host -Prompt (T 'Input')
+        $r = Read-Prompt (T 'Input')
         if ($r -eq '0') { Log 'Image selection cancelled'; Say (T 'Cancel') 'Yellow'; return $null }
         $n = 0
         if ([int]::TryParse($r, [ref]$n) -and $n -ge 1 -and $n -le $sys.Count) {
@@ -171,7 +171,7 @@ function Select-BootImage {
     Say $Prompt 'Cyan'
     for ($i = 0; $i -lt $files.Count; $i++) { Write-Host ("   {0}) {1}" -f ($i+1), $files[$i].Name) }
     while ($true) {
-        $r = Read-Host -Prompt (T 'Input')
+        $r = Read-Prompt (T 'Input')
         if ($r -eq '0') { return $null }
         $n = 0
         if ([int]::TryParse($r, [ref]$n) -and $n -ge 1 -and $n -le $files.Count) {
@@ -233,7 +233,7 @@ function Invoke-VerifyImageSha([string]$Path) {
         $userHash = 'file'
     } else {
         Say (T 'ShaPrompt') 'Gray'
-        $userHash = Read-Host -Prompt (T 'ShaPromptShort')
+        $userHash = Read-Prompt ((T 'ShaPromptShort') + ': ')
         Log "SHA256 input: $(if ($userHash) { 'provided' } else { 'skipped' })"
     }
     if ($userHash) {
